@@ -1,4 +1,4 @@
-import os, asyncio, requests
+import os, time, asyncio, requests
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.errors import FloodWaitError
@@ -10,8 +10,17 @@ API_HASH = os.environ["TG_API_HASH"]
 API = f"https://api.telegram.org/bot{TOKEN}"
 
 
-def send(text):
-    requests.post(API + "/sendMessage", data={"chat_id": OWNER, "text": text}, timeout=20)
+def send(text, tries=6):
+    # خطای موقتی شبکه (ConnectionError) باعث گم شدن سشن نشه: چند بار دوباره تلاش
+    for i in range(tries):
+        try:
+            r = requests.post(API + "/sendMessage", data={"chat_id": OWNER, "text": text}, timeout=20)
+            if r.ok:
+                return True
+        except requests.exceptions.RequestException:
+            pass
+        time.sleep(3 * (i + 1))
+    return False
 
 
 async def main():
@@ -20,9 +29,12 @@ async def main():
         await client.start(bot_token=TOKEN)
         s = client.session.save()
         # رشته‌ی سشن فقط به چت خصوصی مالک می‌ره؛ هرگز توی لاگ چاپ نمی‌شه
-        send("🔑 سشن ساخته شد. پیام بعدی رو نگه دار، کپی کن، توی GitHub Secret به اسم TG_SESSION بذار و بعدش هر دو پیام رو پاک کن.")
-        send(s)
-        print("session sent to owner chat")
+        if send(s):
+            send("🔑 پیام قبلی همون سشنه. نگهش دار، کپی کن، توی GitHub Secret به اسم TG_SESSION بذار و بعدش هر دو پیام رو پاک کن.")
+            print("session sent to owner chat")
+        else:
+            print("send failed")
+            send("❌ سشن ساخته شد ولی ارسالش به تلگرام نشد. workflow رو دوباره اجرا کن.")
     except FloodWaitError as e:
         print("flood wait")
         send(f"⏳ تلگرام لاگین بات رو محدود کرده؛ حدود {max(1, round(e.seconds / 60))} دقیقه صبر کن و دوباره اجرا کن.")
