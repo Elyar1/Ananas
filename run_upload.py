@@ -436,7 +436,8 @@ def set_schedule(page, slot):
     page.wait_for_timeout(300)
     if to_int(ins[0].input_value()) != slot.hour or to_int(ins[1].input_value()) != slot.minute:
         raise RuntimeError("ساعت درست ثبت نشد")
-    dlg.get_by_role("button", name="ثبت زمان انتشار").click()
+    # با role+name پیدا نمی‌شد (تایم‌اوت)؛ همون روش متنیِ پیدا کردن dlg رو استفاده می‌کنیم
+    dlg.locator("button", has_text="ثبت زمان انتشار").first.click(timeout=10000)
     page.wait_for_timeout(800)
     return f"{jd.year}/{jd.month:02d}/{jd.day:02d} {slot.hour:02d}:{slot.minute:02d}"
 
