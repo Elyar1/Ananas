@@ -1,4 +1,4 @@
-import os, re, sys, json, difflib, subprocess, datetime as dt
+import os, re, sys, json, time, difflib, subprocess, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -102,19 +102,13 @@ def closest(v, options):
     m = difflib.get_close_matches(v, options, n=1, cutoff=0.6)
     return m[0] if m else ""
 
-def start_fetch(mid):
+def start_fetch(mid, cid=None):
+    # ویدیو و کاورش توی یک پروسه و یک اتصال دانلود می‌شن (یک لاگین تلگرام، نه دو تا)
     if mid not in procs:
-        procs[mid] = subprocess.Popen([sys.executable, "tg_fetch.py", str(mid)])
-
-def fetch_now(mid):
-    rc = subprocess.run([sys.executable, "tg_fetch.py", str(mid)]).returncode
-    if rc != 0:
-        return None
-    mf = f"meta_{mid}.json"
-    with open(mf, encoding="utf-8") as fh:
-        meta = json.load(fh)
-    os.remove(mf)
-    return meta
+        args = [sys.executable, "tg_fetch.py", str(mid)]
+        if cid:
+            args.append(str(cid))
+        procs[mid] = subprocess.Popen(args)
 
 # ---------------- gemini ----------------
 def gemini(model, system, user):
@@ -125,9 +119,24 @@ def gemini(model, system, user):
         body = {"systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": user}]}],
                 "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}}
-    r = requests.post(url, headers={"x-goog-api-key": GEMINI_KEY}, json=body, timeout=90)
+    waits = (5, 15, 30)  # خطای موقتی سرور گوگل (۵۰۰/۵۰۳/۵۰۴) یا قطعی شبکه: چند بار دوباره تلاش
+    r = None
+    for attempt in range(len(waits) + 1):
+        try:
+            r = requests.post(url, headers={"x-goog-api-key": GEMINI_KEY}, json=body, timeout=90)
+        except requests.exceptions.RequestException:
+            r = None
+        if (r is None or r.status_code in (500, 502, 503, 504)) and attempt < len(waits):
+            time.sleep(waits[attempt])
+            continue
+        break
+    if r is None:
+        raise RuntimeError("به سرور Gemini وصل نشد؛ چند دقیقه بعد دوباره بفرست")
     if r.status_code == 429:
         raise RuntimeError("سقف رایگان این مدل پر شده؛ با /models مدل دیگه‌ای انتخاب کن یا فیلدها رو دستی بنویس")
+    if r.status_code in (500, 502, 503, 504):
+        raise RuntimeError(f"سرور Gemini شلوغه ({r.status_code}) و بعد از ۴ بار تلاش جواب نداد؛ "
+                           "چند دقیقه بعد دوباره بفرست یا با /models مدل دیگه‌ای انتخاب کن")
     r.raise_for_status()
     parts = r.json()["candidates"][0]["content"]["parts"]
     t = "".join(p.get("text", "") for p in parts).strip()
@@ -176,6 +185,22 @@ def login(page):
     page.wait_for_url("**/reactupload**", timeout=30000)
     page.wait_for_timeout(2000)
 
+def old_device_buttons(pg):
+    """دکمه‌ی «خروج از دستگاه» ردیف‌های وب‌دسکتاپِ Linux که آنلاین نیستن (موبایل و دستگاه فعلی هرگز)."""
+    res = []
+    titles = pg.get_by_text(DEVICE_RE)
+    for i in range(titles.count()):
+        row = titles.nth(i).locator("xpath=ancestor::*[.//button][1]")
+        txt = row.inner_text()
+        if len(re.findall(r"WebKit", txt)) != 1:
+            continue  # ردیف نیست، کل جدول گرفته شده
+        if "آنلاین" in txt or "وب دسکتاپ" not in txt:
+            continue
+        b = row.get_by_role("button", name=re.compile("خروج"))
+        if b.count() == 1:
+            res.append(b.first)
+    return res
+
 def cleanup_devices(ctx):
     """دستگاه‌های قدیمی Linux (ران‌های قبلی) رو حذف می‌کنه تا سقف ۱۰ دستگاه پر نشه."""
     pg = ctx.new_page()
@@ -184,28 +209,19 @@ def cleanup_devices(ctx):
         pg.goto("https://www.aparat.com/dashboard/settings/devices", timeout=45000)
         pg.wait_for_timeout(3000)
         for _ in range(12):
-            target = None
-            titles = pg.get_by_text(DEVICE_RE)
-            for i in range(titles.count()):
-                row = titles.nth(i).locator("xpath=ancestor::*[.//button][1]")
-                txt = row.inner_text()
-                if len(re.findall(r"WebKit", txt)) != 1 or "آنلاین" in txt:
-                    continue
-                btns = row.locator("button")
-                if btns.count():
-                    target = btns.last
-                    break
-            if target is None:
+            btns = old_device_buttons(pg)
+            if not btns:
                 break
-            target.click()
-            pg.wait_for_timeout(700)
-            item = pg.get_by_text(re.compile(r"خروج|حذف|قطع")).first
-            item.click()
-            pg.wait_for_timeout(700)
-            conf = pg.get_by_role("button", name=re.compile(r"^\s*(تأیید|تایید|بله|خروج|حذف)"))
-            if conf.count():
-                conf.last.click()
-            pg.wait_for_timeout(1800)
+            before = len(btns)
+            btns[0].click()
+            # پنجره‌ی تأیید: «آیا می‌خواهید از ... خارج شوید؟» با دکمه‌های «خروج» و «انصراف»
+            q = pg.get_by_text(re.compile(r"آیا\s*می.?خواهید")).first
+            q.wait_for(timeout=8000)
+            dlg = q.locator("xpath=ancestor::*[.//button[contains(., 'انصراف')]][1]")
+            dlg.get_by_role("button", name=re.compile(r"^\s*خروج")).click()
+            pg.wait_for_timeout(2500)
+            if len(old_device_buttons(pg)) >= before:
+                raise RuntimeError("بعد از تأیید، ردیف حذف نشد")
             removed += 1
         if removed:
             notify(f"🧹 {removed} دستگاه قدیمی آپارات حذف شد.")
@@ -451,12 +467,10 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         os.remove(mf)
         path, caption = meta["path"], meta["caption"]
         notify(f"{tag}⬇️ دانلود شد ({meta['size']/1e6:.0f} MB، {meta['secs']} ثانیه). آپلود شروع شد.")
-        if cid:
-            cm = fetch_now(cid)
-            if cm:
-                cover_path = cm["path"]
-            else:
-                notify(f"{tag}⚠️ کاور دانلود نشد؛ بدون کاور ادامه می‌دم.")
+        if meta.get("cover"):
+            cover_path = meta["cover"]
+        elif cid:
+            notify(f"{tag}⚠️ کاور دانلود نشد؛ بدون کاور ادامه می‌دم.")
         f = parse_caption(caption)
         if len(f["tags"]) > MAX_TAGS:
             raise RuntimeError(f"حداکثر {MAX_TAGS} برچسب مجازه")
@@ -578,7 +592,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 os.remove(pth)
 
 def main():
-    start_fetch(ITEMS[0][0])  # دانلود اولی هم‌زمان با لاگین و خوندن لیست‌ها
+    start_fetch(*ITEMS[0])  # دانلود اولی هم‌زمان با لاگین و خوندن لیست‌ها
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = browser.new_context(locale="fa-IR", timezone_id="Asia/Tehran",
@@ -606,8 +620,8 @@ def main():
         cleanup_devices(ctx)
         ok = 0
         for i, (mid, cid) in enumerate(ITEMS, 1):
-            nxt = ITEMS[i][0] if i < len(ITEMS) else None
-            start_next = (lambda n=nxt: start_fetch(n)) if nxt is not None else (lambda: None)
+            nxt = ITEMS[i] if i < len(ITEMS) else None
+            start_next = (lambda n=nxt: start_fetch(*n)) if nxt is not None else (lambda: None)
             if process(ctx, i, len(ITEMS), mid, cid, procs.pop(mid), start_next):
                 ok += 1
         if len(ITEMS) > 1:
