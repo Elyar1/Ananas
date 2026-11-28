@@ -353,15 +353,18 @@ def set_cover(page, cover_path):
     page.wait_for_timeout(7000)
 
 # ---------------- aparat: schedule ----------------
+LEAD_MIN = 35  # آپارات: زمان‌بندی باید بیش از ۳۰ دقیقه بعد باشه؛ ۵ دقیقه حاشیه‌ی اطمینان
+
 def next_slot(k):
     start = dt.datetime.strptime(SCHED_START, "%Y-%m-%d %H:%M").replace(tzinfo=TEHRAN)
     slot = start + dt.timedelta(minutes=SCHED_STEP * k)
-    earliest = (dt.datetime.now(TEHRAN) + dt.timedelta(minutes=8)).replace(second=0, microsecond=0)
+    earliest = (dt.datetime.now(TEHRAN) + dt.timedelta(minutes=LEAD_MIN)).replace(second=0, microsecond=0)
     if slot < earliest:
         slot = earliest
     last = STATE["last_slot"]
-    if last and slot <= last:
-        slot = last + dt.timedelta(minutes=max(SCHED_STEP, 1))
+    gap = dt.timedelta(minutes=max(SCHED_STEP, 1))
+    if last and slot < last + gap:  # فاصله‌ی بین دو ویدیو هیچ‌وقت کمتر از step نشه
+        slot = last + gap
     STATE["last_slot"] = slot
     return slot
 
@@ -438,7 +441,9 @@ def set_schedule(page, slot):
         raise RuntimeError("ساعت درست ثبت نشد")
     # با role+name پیدا نمی‌شد (تایم‌اوت)؛ همون روش متنیِ پیدا کردن dlg رو استفاده می‌کنیم
     dlg.locator("button", has_text="ثبت زمان انتشار").first.click(timeout=10000)
-    page.wait_for_timeout(800)
+    page.wait_for_timeout(1500)
+    if dlg.is_visible():  # پنجره بسته نشد: آپارات زمان رو نپذیرفته (مثلاً کمتر از ۳۰ دقیقه بعد)
+        raise RuntimeError("آپارات زمان رو نپذیرفت؛ پنجره‌ی زمان‌بندی بسته نشد")
     return f"{jd.year}/{jd.month:02d}/{jd.day:02d} {slot.hour:02d}:{slot.minute:02d}"
 
 # ---------------- aparat: link ----------------
