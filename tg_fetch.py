@@ -10,6 +10,9 @@ API_HASH = os.environ["TG_API_HASH"]
 MSG_ID = int(sys.argv[1])
 COVER_ID = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].strip() else None
 CACHE = ".tg_session"  # فقط روی ران‌نر؛ کامیت نمی‌شه و بعد از ران از بین می‌ره
+WORKERS = max(1, int(os.environ.get("TG_WORKERS") or 6))  # تعداد درخواست هم‌زمان دانلود
+SEG = 8 * 1024 * 1024   # هر تکه ۸ مگ (ضریبی از REQ)
+REQ = 512 * 1024         # اندازه‌ی هر درخواست؛ باید بر ۴KB بخش‌پذیر و ≤ ۱MB باشه
 
 
 def notify(text):
@@ -28,6 +31,55 @@ def load_session():
         if s:
             return s
     return os.environ.get("TG_SESSION", "").strip()
+
+
+async def fast_download(client, msg, path):
+    """دانلود موازی: فایل به تکه‌های ۸ مگی تقسیم می‌شه و چند درخواست هم‌زمان روی همون اتصال می‌ره."""
+    doc = msg.document
+    size = getattr(doc, "size", 0) or 0
+    if not size:
+        raise RuntimeError("no size")
+    segs = [(o, min(SEG, size - o)) for o in range(0, size, SEG)]
+    queue = asyncio.Queue()
+    for sg in segs:
+        queue.put_nowait(sg)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC)
+    try:
+        os.ftruncate(fd, size)
+
+        async def worker():
+            while True:
+                try:
+                    off, ln = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                end = off + ln
+                for attempt in range(3):
+                    pos = off
+                    try:
+                        async for chunk in client.iter_download(
+                                doc, offset=off, request_size=REQ, limit=(ln + REQ - 1) // REQ):
+                            data = bytes(chunk)[: end - pos]
+                            os.pwrite(fd, data, pos)
+                            pos += len(data)
+                            if pos >= end:
+                                break
+                        if pos != end:
+                            raise RuntimeError("short segment")
+                        break
+                    except FloodWaitError:
+                        raise
+                    except Exception:
+                        if attempt == 2:
+                            raise
+                        await asyncio.sleep(2 * (attempt + 1))
+
+        await asyncio.gather(*[worker() for _ in range(min(WORKERS, len(segs)))])
+    finally:
+        os.close(fd)
+    if os.path.getsize(path) != size:
+        raise RuntimeError("size mismatch")
+    return path
 
 
 async def main():
@@ -51,7 +103,17 @@ async def main():
 
         stage = "download"
         t0 = time.time()
-        path = await client.download_media(msg, file=f"dl_{MSG_ID}")
+        path = None
+        try:
+            ext = (msg.file.ext if msg.file and msg.file.ext else ".mp4")
+            path = await fast_download(client, msg, f"dl_{MSG_ID}{ext}")
+        except FloodWaitError:
+            raise
+        except Exception as e:
+            print("parallel download failed, falling back:", type(e).__name__)
+            if path and os.path.exists(path):
+                os.remove(path)
+            path = await client.download_media(msg, file=f"dl_{MSG_ID}")
         meta = {"path": path, "caption": msg.message or "",
                 "size": os.path.getsize(path), "secs": round(time.time() - t0)}
 
