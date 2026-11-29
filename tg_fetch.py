@@ -123,6 +123,7 @@ async def main():
                 cmsg = await client.get_messages(None, ids=COVER_ID)
                 if cmsg and cmsg.media:
                     meta["cover"] = await client.download_media(cmsg, file=f"cv_{COVER_ID}")
+                    meta["cover_caption"] = (cmsg.message or "").strip()
             except Exception:
                 print("stage failed: cover")  # ویدیو بدون کاور ادامه پیدا می‌کنه
 
