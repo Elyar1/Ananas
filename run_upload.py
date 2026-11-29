@@ -1,4 +1,4 @@
-import os, re, sys, json, time, difflib, subprocess, datetime as dt
+import os, re, sys, json, time, atexit, difflib, subprocess, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -80,6 +80,123 @@ def to_int(s):
     s = s.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
     m = re.search(r"\d+", s)
     return int(m.group()) if m else 0
+
+def to_float(s):
+    s = s.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩٫،", "01234567890123456789.."))
+    try:
+        return float(s.replace(",", ""))
+    except ValueError:
+        return 0.0
+
+# ---------------- نوار وضعیت زنده (یک پیام که ویرایش می‌شه و پین می‌شه) ----------------
+STATUS_PIN = os.environ.get("STATUS_PIN", "1") != "0"
+UP_RE = re.compile(r"([0-9۰-۹][0-9۰-۹.,٫]*)\s*مگ\s*از\s*([0-9۰-۹][0-9۰-۹.,٫]*)\s*مگ")
+
+def fmt_elapsed(sec):
+    m, s = divmod(int(sec), 60)
+    h, m = divmod(m, 60)
+    return fa(f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}")
+
+class Status:
+    def __init__(self, total):
+        self.total, self.t0 = total, time.time()
+        self.done, self.idx, self.label, self.frac = 0, None, "", 0.0
+        self.mid, self.last_text, self.last_t = None, "", 0.0
+        self.pinned, self.finished = False, False
+
+    def overall(self):
+        return max(0.0, min(1.0, (self.done + self.frac) / max(self.total, 1)))
+
+    def render(self, head=None, frac=None):
+        f = self.overall() if frac is None else frac
+        n = int(round(f * 10))
+        bar = "█" * n + "░" * (10 - n)
+        if head is None:
+            head = "⚙️ " + (f"گروه {fa(self.total)} ویدیویی" if self.total > 1 else "آپلود ویدیو")
+            where = f"ویدیو {fa(self.idx)} از {fa(self.total)}: " if self.idx else ""
+            body = f"\n{where}{self.label}"
+        else:
+            body = ""
+        return f"{head}\n{bar} {fa(int(f * 100))}٪{body}\n⏱ {fmt_elapsed(time.time() - self.t0)}"
+
+    def _send(self, text):
+        try:
+            if self.mid is None:
+                r = requests.post(API + "/sendMessage", data={
+                    "chat_id": OWNER, "text": text, "disable_notification": "true"}, timeout=20)
+                self.mid = r.json()["result"]["message_id"]
+                if STATUS_PIN:
+                    pr = requests.post(API + "/pinChatMessage", data={
+                        "chat_id": OWNER, "message_id": self.mid, "disable_notification": "true"}, timeout=20)
+                    self.pinned = bool(pr.json().get("ok"))
+            else:
+                requests.post(API + "/editMessageText", data={
+                    "chat_id": OWNER, "message_id": self.mid, "text": text}, timeout=20)
+            self.last_text, self.last_t = text, time.time()
+        except Exception:
+            pass  # نوار وضعیت هیچ‌وقت نباید آپلود رو خراب کنه
+
+    def push(self, gap=4.0):
+        if self.finished:
+            return
+        if self.mid is not None and time.time() - self.last_t < gap:
+            return
+        text = self.render()
+        if text != self.last_text:
+            self._send(text)
+
+    def set(self, idx, label, frac):
+        changed = (idx, label) != (self.idx, self.label)
+        self.idx, self.label, self.frac = idx, label, frac
+        self.push(1.5 if changed else 4.0)
+
+    def _unpin(self):
+        if self.pinned and self.mid is not None:
+            try:
+                requests.post(API + "/unpinChatMessage", data={"chat_id": OWNER, "message_id": self.mid}, timeout=20)
+            except Exception:
+                pass
+            self.pinned = False
+
+    def finish(self, head, frac=1.0):
+        if self.finished:
+            return
+        self._send(self.render(head=head, frac=frac))
+        self.finished = True
+        self._unpin()
+
+    def close(self):  # atexit: اگه اجرا وسط کار تموم شد، پیام و پین کهنه نمونه
+        if not self.finished and self.mid is not None:
+            self.finish("⚠️ اجرا نیمه‌کاره تموم شد", frac=self.overall())
+
+S = Status(len(ITEMS))
+atexit.register(S.close)
+
+def upload_pct(page):
+    try:
+        m = UP_RE.search(page.inner_text("body"))
+    except Exception:
+        return None
+    if not m:
+        return None
+    a, b = to_float(m.group(1)), to_float(m.group(2))
+    return min(a / b, 1.0) if b else None
+
+def wait_ready(page, idx):
+    """منتظر پایان آپلود به آپارات (تا ۴۵ دقیقه) و نمایش درصد آپلود روی نوار وضعیت."""
+    ready = page.get_by_text("آماده انتشار").first
+    deadline = time.time() + 45 * 60
+    while time.time() < deadline:
+        try:
+            if ready.is_visible():
+                return
+        except Exception:
+            pass
+        pct = upload_pct(page)
+        if pct is not None:
+            S.set(idx, f"آپلود به آپارات {fa(int(pct * 100))}٪", 0.3 + 0.55 * pct)
+        page.wait_for_timeout(4000)
+    raise RuntimeError("آپلود به آپارات بیشتر از ۴۵ دقیقه طول کشید")
 
 def parse_caption(text):
     data, cur = {}, None
@@ -466,6 +583,10 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
     tag = f"[{idx}/{total}] "
     stage, page, path, cover_path = "download", None, None, None
     try:
+        S.set(idx, "دانلود از تلگرام", 0.02)
+        while proc.poll() is None:
+            S.push()
+            time.sleep(3)
         rc = proc.wait()
         start_next()  # دانلود ویدیوی بعدی هم‌زمان با آپلود این یکی
         if rc != 0:
@@ -487,12 +608,14 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         save_only = f.get("mode", "").startswith("ذخیره")
 
         stage = "open upload page"
+        S.set(idx, "باز کردن فرم آپارات", 0.12)
         page = ctx.new_page()
         page.goto("https://www.aparat.com/reactupload", timeout=45000)
         page.locator("input[type=file]").first.set_input_files(path)
         page.get_by_placeholder("عنوان ویدیو").wait_for(timeout=90000)
 
         stage = "read categories"
+        S.set(idx, "آماده‌سازی دسته‌ها", 0.18)
         open_lists = {t: c for t, c in STATE["playlists"].items() if c < PL_MAX}
         missing = (not f.get("title")) or (not f.get("category")) or len(f["tags"]) < MIN_TAGS
         if STATE["cats"] is None and (missing or open_lists):
@@ -506,9 +629,11 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         cats = STATE["cats"] or FALLBACK_CATS
 
         stage = "metadata"
+        S.set(idx, "ساخت عنوان و توضیحات", 0.2)
         fin = build_fields(f, caption, cats, open_lists)
 
         stage = "fill form"
+        S.set(idx, "پر کردن فرم", 0.25)
         page.get_by_placeholder("عنوان ویدیو").fill(fin["title"][:100])
         if fin.get("description"):
             page.get_by_placeholder("توضیحات ویدیو").fill(fin["description"][:2000])
@@ -519,6 +644,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         pl_note = "—"
         if fin["playlist"]:
             stage = "playlist"
+            S.set(idx, "انتخاب لیست پخش", 0.28)
             try:
                 pl_note = fin["playlist"] if pick(page, "ذخیره در لیست پخش", fin["playlist"]) else "انتخاب نشد"
             except Exception:
@@ -531,14 +657,17 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
             page.wait_for_timeout(800)
         elif SCHED_START and SCHED_STEP:
             stage = "schedule"
+            S.set(idx, "ثبت زمان‌بندی", 0.3)
             sched_note = set_schedule(page, next_slot(idx - 1))
 
         stage = "wait upload"
-        page.get_by_text("آماده انتشار").first.wait_for(timeout=45 * 60 * 1000)
+        S.set(idx, "آپلود به آپارات", 0.3)
+        wait_ready(page, idx)
 
         cover_note = "—"
         if cover_path:
             stage = "cover"
+            S.set(idx, "بارگذاری کاور", 0.88)
             try:
                 set_cover(page, cover_path)
                 cover_note = "✅"
@@ -548,11 +677,13 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 cover_note = f"❌ ({type(e).__name__})"
 
         stage = "publish"
+        S.set(idx, "انتشار", 0.93)
         cancel = page.locator("button:has-text('انصراف')").first
         btn = cancel.locator("xpath=..").locator("button").filter(has_not_text="انصراف").first
         btn.click()
 
         stage = "get link"
+        S.set(idx, "گرفتن لینک", 0.96)
         link = None
         for _ in range(40):
             link = find_link(page)
@@ -602,6 +733,8 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 os.remove(pth)
 
 def main():
+    S.set(None, "ورود به آپارات", 0.0)
+    S.push(0)
     start_fetch(*ITEMS[0])  # دانلود اولی هم‌زمان با لاگین و خوندن لیست‌ها
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -618,8 +751,10 @@ def main():
                 notify_photo(pg.screenshot(), msg)
             except Exception:
                 notify(msg)
+            S.finish("❌ لاگین آپارات ناموفق", frac=0.0)
             sys.exit(1)
         pg.close()
+        S.set(None, "خواندن لیست‌های پخش", 0.0)
         try:
             STATE["playlists"] = read_playlists(ctx)
             full = [t for t, c in STATE["playlists"].items() if c >= PL_MAX]
@@ -627,6 +762,7 @@ def main():
         except Exception as e:
             print("stage failed: playlists")
             notify(f"⚠️ لیست‌های پخش خونده نشد ({type(e).__name__}). ویدیوها بدون لیست آپلود می‌شن.")
+        S.set(None, "پاک‌سازی دستگاه‌های قدیمی", 0.0)
         cleanup_devices(ctx)
         ok = 0
         for i, (mid, cid) in enumerate(ITEMS, 1):
@@ -634,6 +770,9 @@ def main():
             start_next = (lambda n=nxt: start_fetch(*n)) if nxt is not None else (lambda: None)
             if process(ctx, i, len(ITEMS), mid, cid, procs.pop(mid), start_next):
                 ok += 1
+            S.done += 1
+            S.frac = 0.0
+        S.finish(("✅" if ok == len(ITEMS) else "⚠️") + f" تموم شد: {fa(ok)} از {fa(len(ITEMS))} ویدیو موفق")
         if len(ITEMS) > 1:
             notify(f"پایان: {ok} از {len(ITEMS)} ویدیو موفق")
         browser.close()
