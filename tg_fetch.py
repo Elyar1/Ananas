@@ -15,12 +15,16 @@ SEG = 8 * 1024 * 1024   # هر تکه ۸ مگ (ضریبی از REQ)
 REQ = 512 * 1024         # اندازه‌ی هر درخواست؛ باید بر ۴KB بخش‌پذیر و ≤ ۱MB باشه
 
 
+TARGET = OWNER  # بعد از خوندن پیام، چت فرستنده‌ی ویدیو می‌شه
+
+
 def notify(text):
-    try:
-        requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-                      data={"chat_id": OWNER, "text": text[:4000]}, timeout=20)
-    except Exception:
-        print("notify failed")
+    for cid in dict.fromkeys([TARGET, OWNER]):  # کاربر + مالک (اگه فرق دارن)
+        try:
+            requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                          data={"chat_id": cid, "text": text[:4000]}, timeout=20)
+        except Exception:
+            print("notify failed")
 
 
 def load_session():
@@ -83,6 +87,7 @@ async def fast_download(client, msg, path):
 
 
 async def main():
+    global TARGET
     client = TelegramClient(StringSession(load_session()), API_ID, API_HASH)
     stage = "login"
     try:
@@ -100,6 +105,12 @@ async def main():
             print("stage failed: no message")
             notify(f"❌ پیام {MSG_ID} یا ویدیوش پیدا نشد.")
             sys.exit(1)
+
+        chat = msg.chat_id or msg.sender_id
+        if chat:
+            TARGET = str(chat)
+            with open(f"chat_{MSG_ID}.txt", "w", encoding="utf-8") as fh:
+                fh.write(TARGET)
 
         stage = "download"
         t0 = time.time()
