@@ -51,12 +51,12 @@ LINK_RE = re.compile(r"(?:https?://)?(?:www\.)?aparat\.com/v/([A-Za-z0-9_-]+)")
 SYSTEM = """You write Aparat (Persian video site) metadata in natural Persian so the video ranks well in Google and Aparat search.
 Return ONLY a JSON object with keys: title, description, category, tags, playlist.
 - First choose the main search phrase: what a Persian-speaking viewer would type in Google to find this video (2-4 words, taken from the caption). Never invent facts, numbers or links.
-- title: max 60 characters, starts with the main search phrase, honest and specific, readable by a human (no keyword stuffing, no clickbait).
+- title: use the space well: 45 to 60 characters (never more than 60; a title under 40 characters is too short). Start with the main search phrase, then add specific details such as what happens, the theme, names from owner_note or the caption, or the kind of video. Honest, readable by a human, no keyword stuffing, no clickbait.
 - description: 3-5 short sentences, max 1000 characters. The first sentence contains the main search phrase and says what the video is about. Then say what the viewer sees or learns, using related search phrases naturally. End with a short friendly call to comment or follow. No links, no hashtags, no repeated words.
 - tags: exactly 5 short Persian tags (1-3 words, no commas): the main search phrase first, then related searches, then names of characters, brands or channels that appear in the caption.
 - You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
 - owner_note (optional): extra facts written by the channel owner, for example names of characters in the video. It is the most reliable source; use it for title, description and tags. If it is missing, rely on the caption.
-- An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game or anime character only if you are sure, never name real people, and never invent anything that is not in the caption, owner_note or image.
+- An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game, comic or anime character only if you are completely sure; if a character only looks similar to another one, do NOT name it and use a general word instead (for example سوپرقهرمان‌ها, شخصیت‌های کارتونی). Never name real people, and never invent anything that is not in the caption, owner_note or image.
 - Write correct Persian word order; a title that is a question ends with ؟.
 - category: MUST be copied exactly from CATEGORIES.
 - playlist: MUST be copied exactly from PLAYLISTS, or "" if none fits.
