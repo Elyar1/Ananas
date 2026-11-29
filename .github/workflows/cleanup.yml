@@ -1,15 +1,39 @@
-name: cleanup
-on: workflow_dispatch
+name: cleanup-runs
+
+# هر یکشنبه ساعت ۰۳:۱۷ UTC (حدود ۰۶:۴۷ تهران) اجراهای تمام‌شده و لاگ و آرتیفکت‌هاشون رو پاک می‌کنه.
+# دستی هم می‌شه اجرا کرد؛ ورودی days = فقط اجراهای قدیمی‌تر از این‌قدر روز (0 یعنی همه‌ی تمام‌شده‌ها).
+on:
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "فقط اجراهای قدیمی‌تر از چند روز (0 = همه)"
+        default: "0"
+
 permissions:
   actions: write
+  contents: read
+
 jobs:
   clean:
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - name: delete finished runs
+        env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DAYS: ${{ inputs.days || '0' }}
         run: |
-          ids=$(gh api --paginate "repos/${{ github.repository }}/actions/runs" --jq '.workflow_runs[].id')
-          for id in $ids; do
-            gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" --silent || true
-          done
+          set -u
+          cutoff=$(date -u -d "-${DAYS} days" +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/$REPO/actions/runs?per_page=100&status=completed" \
+            --jq ".workflow_runs[] | select(.created_at < \"$cutoff\") | .id" > ids.txt || true
+          total=$(wc -l < ids.txt)
+          echo "runs to delete: $total (older than $DAYS days)"
+          n=0
+          while read -r id; do
+            [ -z "$id" ] && continue
+            if gh api -X DELETE "repos/$REPO/actions/runs/$id" --silent; then n=$((n+1)); fi
+          done < ids.txt
+          echo "deleted: $n"
