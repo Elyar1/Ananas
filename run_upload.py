@@ -285,6 +285,9 @@ def dd_search(page):
 def page_lines(page):
     return [l.strip() for l in page.inner_text("body").splitlines() if l.strip()]
 
+# خط‌های پیشرفت آپلود («1.86 مگ از 185.75 مگ، ۱٪») هم به صفحه اضافه می‌شن؛ اسم دسته هیچ‌وقت عدد و درصد نداره
+NOT_CAT = re.compile(r"[0-9۰-۹٪%]|مگ|ثانیه|دقیقه")
+
 def read_categories(page):
     close_dd(page)
     base = Counter(page_lines(page))
@@ -298,6 +301,7 @@ def read_categories(page):
     for _ in range(14):
         for line, n in Counter(page_lines(page)).items():
             if (n > base.get(line, 0) and line not in found and len(line) > 1
+                    and not NOT_CAT.search(line)
                     and not line.startswith("جستجو") and "در حال جستجو" not in line):
                 found.append(line)
         if box:
