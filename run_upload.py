@@ -6,8 +6,21 @@ from playwright.sync_api import sync_playwright
 
 TOKEN = os.environ["TG_BOT_TOKEN"]
 OWNER = os.environ["TG_OWNER_ID"]
-USER = os.environ["APARAT_USER"]
-PASS = os.environ["APARAT_PASS"]
+CHAT = OWNER  # گیرنده‌ی پیام‌ها؛ بعد از دانلود پیام اول با چت فرستنده‌ی ویدیو عوض می‌شه
+CHANNEL = (os.environ.get("CHANNEL") or "main").strip().lower() or "main"
+
+def aparat_creds(ch):
+    # main: APARAT_USER / APARAT_PASS؛ بقیه: APARAT_USER_<KEY> / APARAT_PASS_<KEY> از ALL_SECRETS
+    try:
+        sec = {k.upper(): v for k, v in json.loads(os.environ.get("ALL_SECRETS") or "{}").items()}
+    except Exception:
+        sec = {}
+    if ch == "main":
+        return (os.environ.get("APARAT_USER") or sec.get("APARAT_USER", "")), (os.environ.get("APARAT_PASS") or sec.get("APARAT_PASS", ""))
+    k = ch.upper()
+    return sec.get("APARAT_USER_" + k, ""), sec.get("APARAT_PASS_" + k, "")
+
+USER, PASS = aparat_creds(CHANNEL)
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 MODEL = os.environ.get("MODEL") or "gemini-3.5-flash-lite"
 SCHED_START = os.environ.get("SCHED_START", "").strip()
@@ -44,8 +57,8 @@ MONTHS = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرد�
 HDR = re.compile("(" + "|".join(MONTHS) + r")\s+([0-9۰-۹]{4})")
 
 KEYS = {"عنوان": "title", "توضیحات": "description", "دسته": "category",
-        "برچسب": "tags", "انتشار": "mode"}
-PAT = re.compile(r"^\s*(عنوان|توضیحات|دسته|برچسب(?:\u200c?ها)?|انتشار)\s*[:：]\s*(.*)$")
+        "برچسب": "tags", "انتشار": "mode", "کانال": "channel"}
+PAT = re.compile(r"^\s*(عنوان|توضیحات|دسته|برچسب(?:\u200c?ها)?|انتشار|کانال)\s*[:：]\s*(.*)$")
 LINK_RE = re.compile(r"(?:https?://)?(?:www\.)?aparat\.com/v/([A-Za-z0-9_-]+)")
 
 SYSTEM = """You write Aparat (Persian video site) metadata in natural Persian so the video ranks well in Google and Aparat search.
@@ -65,13 +78,43 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 # ---------------- helpers ----------------
 def notify(text):
     try:
+        requests.post(API + "/sendMessage", data={"chat_id": CHAT, "text": text[:4000]}, timeout=20)
+    except Exception:
+        print("notify failed")
+
+def notify_owner(text):
+    # خلاصه برای مالک وقتی ویدیو مال کاربر دیگه‌ایه
+    if str(CHAT) == str(OWNER):
+        return
+    try:
         requests.post(API + "/sendMessage", data={"chat_id": OWNER, "text": text[:4000]}, timeout=20)
     except Exception:
         print("notify failed")
 
+def resolve_chat(mid, wait=45):
+    """tg_fetch بعد از خوندن پیام، آیدی چت فرستنده رو توی chat_<id>.txt می‌نویسه (آیدی چت توی ورودی‌های عمومی workflow نمی‌ره)."""
+    global CHAT
+    fn = f"chat_{mid}.txt"
+    end = time.time() + wait
+    while time.time() < end:
+        if os.path.exists(fn):
+            try:
+                with open(fn, encoding="utf-8") as fh:
+                    v = fh.read().strip()
+                os.remove(fn)
+                if v:
+                    CHAT = v
+                    return
+            except Exception:
+                pass
+        pr = procs.get(mid)
+        if pr is not None and pr.poll() is not None:
+            return
+        time.sleep(0.5)
+
 def notify_photo(png, caption):
     try:
-        requests.post(API + "/sendPhoto", data={"chat_id": OWNER, "caption": caption[:1000]},
+        requests.post(API + "/sendPhoto", data={"chat_id": CHAT, "caption": caption[:1000]},
                       files={"photo": ("e.png", png)}, timeout=60)
     except Exception:
         print("notify failed")
@@ -117,6 +160,8 @@ class Status:
         bar = "█" * n + "░" * (10 - n)
         if head is None:
             head = "⚙️ " + (f"گروه {fa(self.total)} ویدیویی" if self.total > 1 else "آپلود ویدیو")
+            if CHANNEL != "main":
+                head += f" ({CHANNEL})"
             where = f"ویدیو {fa(self.idx)} از {fa(self.total)}: " if self.idx else ""
             body = f"\n{where}{self.label}"
         else:
@@ -127,15 +172,15 @@ class Status:
         try:
             if self.mid is None:
                 r = requests.post(API + "/sendMessage", data={
-                    "chat_id": OWNER, "text": text, "disable_notification": "true"}, timeout=20)
+                    "chat_id": CHAT, "text": text, "disable_notification": "true"}, timeout=20)
                 self.mid = r.json()["result"]["message_id"]
                 if STATUS_PIN:
                     pr = requests.post(API + "/pinChatMessage", data={
-                        "chat_id": OWNER, "message_id": self.mid, "disable_notification": "true"}, timeout=20)
+                        "chat_id": CHAT, "message_id": self.mid, "disable_notification": "true"}, timeout=20)
                     self.pinned = bool(pr.json().get("ok"))
             else:
                 requests.post(API + "/editMessageText", data={
-                    "chat_id": OWNER, "message_id": self.mid, "text": text}, timeout=20)
+                    "chat_id": CHAT, "message_id": self.mid, "text": text}, timeout=20)
             self.last_text, self.last_t = text, time.time()
         except Exception:
             pass  # نوار وضعیت هیچ‌وقت نباید آپلود رو خراب کنه
@@ -157,7 +202,7 @@ class Status:
     def _unpin(self):
         if self.pinned and self.mid is not None:
             try:
-                requests.post(API + "/unpinChatMessage", data={"chat_id": OWNER, "message_id": self.mid}, timeout=20)
+                requests.post(API + "/unpinChatMessage", data={"chat_id": CHAT, "message_id": self.mid}, timeout=20)
             except Exception:
                 pass
             self.pinned = False
@@ -719,7 +764,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
             head = f"🕒 زمان‌بندی شد برای {sched_note} (وقت تهران)"
         else:
             head = "✅ منتشر شد"
-        notify(f"{tag}{head}\n{link}\nعنوان: {fin['title']}\nدسته: {fin['category']}\n"
+        notify(f"{tag}{head}\n{link}\nکانال: {CHANNEL}\nعنوان: {fin['title']}\nدسته: {fin['category']}\n"
                f"برچسب‌ها: {'، '.join(fin['tags'])}\nلیست: {pl_note}\nکاور: {cover_note}")
         if pl_note not in ("—", "انتخاب نشد"):
             n = STATE["playlists"][fin["playlist"]]
@@ -751,9 +796,17 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 os.remove(pth)
 
 def main():
+    start_fetch(*ITEMS[0])  # دانلود اولی هم‌زمان با لاگین و خوندن لیست‌ها
+    resolve_chat(ITEMS[0][0])  # گیرنده‌ی پیام‌ها = چت فرستنده‌ی ویدیو
+    if not (USER and PASS):
+        k = CHANNEL.upper()
+        notify(f"❌ برای کانال «{CHANNEL}» یوزر و رمز آپارات پیدا نشد.\n"
+               f"توی Secretهای گیت‌هاب باید این دو تا باشن: APARAT_USER_{k} و APARAT_PASS_{k} (برای main: APARAT_USER و APARAT_PASS).")
+        for pr in procs.values():
+            pr.kill()
+        sys.exit(1)
     S.set(None, "ورود به آپارات", 0.0)
     S.push(0)
-    start_fetch(*ITEMS[0])  # دانلود اولی هم‌زمان با لاگین و خوندن لیست‌ها
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = browser.new_context(locale="fa-IR", timezone_id="Asia/Tehran",
@@ -763,7 +816,7 @@ def main():
             login(pg)
         except Exception as e:
             print("stage failed: login")
-            msg = (f"❌ لاگین آپارات ناموفق: {type(e).__name__}\n"
+            msg = (f"❌ لاگین آپارات ناموفق (کانال {CHANNEL}): {type(e).__name__}\n"
                    "اگه ۱۰ دستگاه پر شده، از صفحه‌ی دستگاه‌های آپارات چند تا Linux-WebKit-Chrome رو حذف کن.")
             try:
                 notify_photo(pg.screenshot(), msg)
@@ -793,6 +846,7 @@ def main():
         S.finish(("✅" if ok == len(ITEMS) else "⚠️") + f" تموم شد: {fa(ok)} از {fa(len(ITEMS))} ویدیو موفق")
         if len(ITEMS) > 1:
             notify(f"پایان: {ok} از {len(ITEMS)} ویدیو موفق")
+        notify_owner(f"👤 چت {CHAT} ← کانال {CHANNEL}: {ok} از {len(ITEMS)} ویدیو موفق")
         browser.close()
         sys.exit(0 if ok == len(ITEMS) else 1)
 
