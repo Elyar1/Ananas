@@ -675,6 +675,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         page = ctx.new_page()
         page.goto("https://www.aparat.com/reactupload", timeout=45000)
         page.locator("input[type=file]").first.set_input_files(path)
+        t_up = time.time()  # شروع آپلود به آپارات (برای گزارش سرعت)
         page.get_by_placeholder("عنوان ویدیو").wait_for(timeout=90000)
 
         stage = "read categories"
@@ -726,6 +727,9 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         stage = "wait upload"
         S.set(idx, "آپلود به آپارات", 0.3)
         wait_ready(page, idx)
+        up_secs = max(1, int(time.time() - t_up))
+        up_note = f"{up_secs // 60} دقیقه و {up_secs % 60} ثانیه ({meta['size'] / 1e6 / up_secs:.2f} مگابایت بر ثانیه)"
+        print("aparat upload:", up_note)
 
         cover_note = "—"
         if cover_path:
@@ -765,7 +769,8 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         else:
             head = "✅ منتشر شد"
         notify(f"{tag}{head}\n{link}\nکانال: {CHANNEL}\nعنوان: {fin['title']}\nدسته: {fin['category']}\n"
-               f"برچسب‌ها: {'، '.join(fin['tags'])}\nلیست: {pl_note}\nکاور: {cover_note}")
+               f"برچسب‌ها: {'، '.join(fin['tags'])}\nلیست: {pl_note}\nکاور: {cover_note}\n"
+               f"آپلود به آپارات: {up_note}")
         if pl_note not in ("—", "انتخاب نشد"):
             n = STATE["playlists"][fin["playlist"]]
             if n >= PL_WARN:
