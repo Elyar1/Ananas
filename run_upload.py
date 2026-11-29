@@ -48,13 +48,13 @@ KEYS = {"عنوان": "title", "توضیحات": "description", "دسته": "cat
 PAT = re.compile(r"^\s*(عنوان|توضیحات|دسته|برچسب(?:\u200c?ها)?|انتشار)\s*[:：]\s*(.*)$")
 LINK_RE = re.compile(r"(?:https?://)?(?:www\.)?aparat\.com/v/([A-Za-z0-9_-]+)")
 
-SYSTEM = """You prepare Aparat (Persian video site) metadata for a channel owner.
+SYSTEM = """You write Aparat (Persian video site) metadata in natural Persian so the video ranks well in Google and Aparat search.
 Return ONLY a JSON object with keys: title, description, category, tags, playlist.
-- Write in natural Persian. Do not invent facts beyond the caption.
-- title: max 80 characters.
-- description: 2-5 short sentences, max 800 characters.
+- First choose the main search phrase: what a Persian-speaking viewer would type in Google to find this video (2-4 words, taken from the caption). Never invent facts, numbers or links.
+- title: max 60 characters, starts with the main search phrase, honest and specific, readable by a human (no keyword stuffing, no clickbait).
+- description: 3-5 short sentences, max 1000 characters. The first sentence contains the main search phrase and says what the video is about. Then say what the viewer sees or learns, using related search phrases naturally. End with a short friendly call to comment or follow. No links, no hashtags, no repeated words.
+- tags: 3 to 5 short Persian tags (1-3 words, no commas): the main search phrase first, then related searches.
 - category: MUST be copied exactly from CATEGORIES.
-- tags: array of 3 to 5 short Persian tags (1-3 words, no commas).
 - playlist: MUST be copied exactly from PLAYLISTS, or "" if none fits.
 - If a field is listed in already_provided, repeat it unchanged."""
 
