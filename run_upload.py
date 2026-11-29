@@ -1,4 +1,4 @@
-import os, re, sys, json, time, atexit, difflib, subprocess, datetime as dt
+import os, re, sys, json, time, base64, atexit, difflib, subprocess, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -53,7 +53,11 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 - First choose the main search phrase: what a Persian-speaking viewer would type in Google to find this video (2-4 words, taken from the caption). Never invent facts, numbers or links.
 - title: max 60 characters, starts with the main search phrase, honest and specific, readable by a human (no keyword stuffing, no clickbait).
 - description: 3-5 short sentences, max 1000 characters. The first sentence contains the main search phrase and says what the video is about. Then say what the viewer sees or learns, using related search phrases naturally. End with a short friendly call to comment or follow. No links, no hashtags, no repeated words.
-- tags: 3 to 5 short Persian tags (1-3 words, no commas): the main search phrase first, then related searches.
+- tags: exactly 5 short Persian tags (1-3 words, no commas): the main search phrase first, then related searches, then names of characters, brands or channels that appear in the caption.
+- You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
+- owner_note (optional): extra facts written by the channel owner, for example names of characters in the video. It is the most reliable source; use it for title, description and tags. If it is missing, rely on the caption.
+- An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game or anime character only if you are sure, never name real people, and never invent anything that is not in the caption, owner_note or image.
+- Write correct Persian word order; a title that is a question ends with ؟.
 - category: MUST be copied exactly from CATEGORIES.
 - playlist: MUST be copied exactly from PLAYLISTS, or "" if none fits.
 - If a field is listed in already_provided, repeat it unchanged."""
@@ -228,13 +232,25 @@ def start_fetch(mid, cid=None):
         procs[mid] = subprocess.Popen(args)
 
 # ---------------- gemini ----------------
-def gemini(model, system, user):
+# عکس کاور (اختیاری) برای جمینای؛ اگه نبود یا بزرگ بود، فقط متن فرستاده می‌شه
+def image_parts(path):
+    try:
+        if not path or not os.path.exists(path) or os.path.getsize(path) > 4_000_000:
+            return []
+        ext = os.path.splitext(path)[1].lower()
+        mime = {".png": "image/png", ".webp": "image/webp"}.get(ext, "image/jpeg")
+        with open(path, "rb") as fh:
+            return [{"inline_data": {"mime_type": mime, "data": base64.b64encode(fh.read()).decode()}}]
+    except Exception:
+        return []
+
+def gemini(model, system, user, image=None):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     if model.startswith("gemma"):
         body = {"contents": [{"role": "user", "parts": [{"text": system + "\n\n" + user}]}]}
     else:
         body = {"systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "contents": [{"role": "user", "parts": [{"text": user}] + image_parts(image)}],
                 "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}}
     waits = (5, 15, 30)  # خطای موقتی سرور گوگل (۵۰۰/۵۰۳/۵۰۴) یا قطعی شبکه: چند بار دوباره تلاش
     r = None
@@ -260,7 +276,7 @@ def gemini(model, system, user):
     t = re.sub(r"^```(?:json)?|```$", "", t, flags=re.M).strip()
     return json.loads(t)
 
-def build_fields(f, caption, cats, open_lists):
+def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
     missing = (not f.get("title")) or (not f.get("category")) or len(f["tags"]) < MIN_TAGS
     out = dict(f)
     out["playlist"] = ""
@@ -275,7 +291,9 @@ def build_fields(f, caption, cats, open_lists):
         given["tags"] = f["tags"]
     payload = {"caption": caption, "already_provided": given,
                "CATEGORIES": cats, "PLAYLISTS": list(open_lists)}
-    ai = gemini(MODEL, SYSTEM, json.dumps(payload, ensure_ascii=False))
+    if cover_caption:  # اختیاری: توضیح صاحب کانال روی کاور (اسم شخصیت‌ها و ...)
+        payload["owner_note"] = cover_caption
+    ai = gemini(MODEL, SYSTEM, json.dumps(payload, ensure_ascii=False), image=cover_path)
     for k in ("title", "description"):
         if not out.get(k):
             out[k] = str(ai.get(k, "") or "").strip()
@@ -624,13 +642,13 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 cats = FALLBACK_CATS
                 notify("⚠️ دسته‌ها از فرم خونده نشد؛ از لیست پیش‌فرض استفاده شد.")
             else:
-                notify("ℹ️ دسته‌ها (" + str(len(cats)) + "): " + "، ".join(cats))
+                print("categories read:", len(cats))
             STATE["cats"] = cats
         cats = STATE["cats"] or FALLBACK_CATS
 
         stage = "metadata"
         S.set(idx, "ساخت عنوان و توضیحات", 0.2)
-        fin = build_fields(f, caption, cats, open_lists)
+        fin = build_fields(f, caption, cats, open_lists, cover_path, meta.get("cover_caption", ""))
 
         stage = "fill form"
         S.set(idx, "پر کردن فرم", 0.25)
