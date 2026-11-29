@@ -8,6 +8,8 @@ on:
         default: ""
       ai:
         default: "0"
+      channel:
+        default: "main"
       sched_start:
         default: ""
       sched_step:
@@ -31,6 +33,8 @@ jobs:
         env:
           MESSAGE_IDS: ${{ inputs.message_id }}
           MODEL: ${{ inputs.model }}
+          CHANNEL: ${{ inputs.channel }}
+          ALL_SECRETS: ${{ toJSON(secrets) }}
           SCHED_START: ${{ inputs.sched_start }}
           SCHED_STEP: ${{ inputs.sched_step }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
