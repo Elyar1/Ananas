@@ -26,6 +26,12 @@ def aparat_creds(ch):
 
 
 USER, PASS = aparat_creds(CHANNEL)
+import time as _time
+T0 = _time.time()
+
+
+def took():
+    return f"⏱ {int(_time.time() - T0)} ثانیه"
 PW = None
 
 
@@ -237,7 +243,10 @@ def open_comments(browser, state):
         pg = c.new_page()
         try:
             pg.goto(URL, timeout=45000)
-            pg.wait_for_timeout(7000)
+            try:
+                reply_btns(pg).first.wait_for(timeout=15000)  # به‌محض آماده شدن ادامه می‌دیم، نه ۷ ثانیه ثابت
+            except Exception:
+                pass
             scroll_all(pg)
             n = reply_btns(pg).count()
         except Exception as e:
@@ -348,26 +357,33 @@ def gemini_json(system, user):
         return json.loads(re.sub(r",\s*([}\]])", r"\1", m.group(0)), strict=False)
 
 
+READ_JS = r"""(sel) => Array.from(document.querySelectorAll(sel)).map((r, i) => {
+  const b = r.querySelector('p.body');
+  if (!b) return null;
+  const tags = Array.from(r.querySelectorAll('.head .label-text')).map(x => x.innerText.replace(/\s+/g, ' ').trim());
+  const h = r.querySelector('button svg.icon-favorite');
+  let sig = '';
+  if (h) {
+    const btn = h.closest('button'), p = h.querySelector('path'), cs = p ? getComputedStyle(p) : null;
+    sig = [h.getAttribute('class') || '', p ? (p.getAttribute('d') || '').length : 0,
+           cs ? cs.fill : '', cs ? cs.stroke : '', getComputedStyle(btn).color].join('|');
+  }
+  return {i: i, author: tags[0] || '', when: tags[1] || '', body: b.innerText.replace(/\s+/g, ' ').trim(),
+          sig: sig, nested: r.querySelectorAll('.comment').length};
+}).filter(Boolean)"""
+
+
 def read_all(pg):
-    """همه‌ی ردیف‌های کامنت: نویسنده، متن، زمان و کلید ثابت (هش نویسنده+متن؛ تکراری‌ها شماره می‌گیرن)."""
+    """همه‌ی ردیف‌های کامنت با یک فراخوانی: نویسنده، متن، زمان، ظاهر قلب و کلید ثابت (هش نویسنده+متن؛ تکراری‌ها شماره می‌گیرن).
+    نسخه‌ی قبلی برای هر ردیف چند فراخوانی جدا می‌زد و لایک‌ها حدود ۶ دقیقه طول می‌کشید."""
     import hashlib
     out, seen = [], {}
-    rs = pg.locator(ROW)
-    for i in range(min(rs.count(), 60)):
-        r = rs.nth(i)
-        try:
-            if r.locator("p.body").count() == 0:
-                continue
-            body = re.sub(r"\s+", " ", r.locator("p.body").first.inner_text()).strip()
-            tags = [re.sub(r"\s+", " ", t).strip() for t in r.locator(".head .label-text").all_inner_texts()]
-        except Exception:
-            continue
-        author = tags[0] if tags else ""
-        when = tags[1] if len(tags) > 1 else ""
-        base = hashlib.sha1(f"{author}|{body}".encode("utf-8")).hexdigest()[:8]
+    for r in (pg.evaluate(READ_JS, ROW) or [])[:60]:
+        base = hashlib.sha1(f"{r['author']}|{r['body']}".encode("utf-8")).hexdigest()[:8]
         n = seen.get(base, 0)
         seen[base] = n + 1
-        out.append({"i": i, "author": author, "body": body, "when": when, "key": base if n == 0 else f"{base}-{n}"})
+        r["key"] = base if n == 0 else f"{base}-{n}"
+        out.append(r)
     return out
 
 
@@ -390,7 +406,7 @@ def filtered_page(browser, ctx):
         pg.close()
         return None
     chip.first.click()
-    pg.wait_for_timeout(3000)
+    pg.wait_for_timeout(2000)
     scroll_all(pg)
     return pg
 
@@ -408,30 +424,25 @@ def heart_sig(row):
 
 def like_all(pg, infos):
     """هر قلب با بیشترین تکرار = لایک‌نشده فرض می‌شه؛ قلبی که ظاهرش فرق داره (احتمالاً قبلاً لایک شده) رد می‌شه.
-    بعد از هر کلیک چک می‌کنیم ظاهر قلب عوض شده باشه."""
+    بعد از هر کلیک چک می‌کنیم ظاهر قلب عوض شده باشه. ظاهر قلب‌ها از خود read_all میاد (بدون خوندن دوباره)."""
     from collections import Counter
-    sigs = {}
-    for inf in infos:
-        row = row_by_key(pg, inf["key"])
-        if row is not None:
-            sigs[inf["key"]] = heart_sig(row)
-    vals = [v for v in sigs.values() if v]
+    vals = [inf["sig"] for inf in infos if inf.get("sig")]
     if not vals:
         notify("⚠️ دکمه‌ی قلب پیدا نشد؛ لایک نزدم.")
         return
     common = Counter(vals).most_common(1)[0][0]
     ok = skipped = failed = 0
     for inf in infos:
-        sig = sigs.get(inf["key"])
-        if sig != common:
+        if inf.get("sig") != common:
             skipped += 1
             continue
         try:
-            row = row_by_key(pg, inf["key"])
+            row = pg.locator(ROW).nth(inf["i"])
+            if short(row.locator("p.body").first.inner_text(), 30) != short(inf["body"], 30):
+                row = row_by_key(pg, inf["key"])  # ترتیب عوض شده؛ با کلید پیداش می‌کنیم
             row.locator(HEART).first.click(timeout=5000)
-            pg.wait_for_timeout(900)
-            row = row_by_key(pg, inf["key"])
-            if row is not None and heart_sig(row) != sig:
+            pg.wait_for_timeout(500)
+            if heart_sig(row) != inf["sig"]:
                 ok += 1
             else:
                 failed += 1
@@ -450,14 +461,14 @@ def pin_row(pg, key, label):
         return False
     try:
         row.locator(MORE).first.click(timeout=5000)
-        pg.wait_for_timeout(1200)
+        pg.wait_for_timeout(800)
         item = pg.get_by_text(re.compile(r"^\s*پین کردن دیدگاه\s*$"))
         if item.count() == 0:
             notify_photo(shot(pg), f"⚠️ پین «{label}»: گزینه‌ی «پین کردن دیدگاه» توی منو نبود (شاید از قبل پینه).")
             pg.keyboard.press("Escape")
             return False
         item.first.click(timeout=5000)
-        pg.wait_for_timeout(2500)
+        pg.wait_for_timeout(1500)
         for name in ("تأیید", "تایید", "پین کردن", "بله"):  # اگه تأیید خواست
             b = pg.get_by_role("button", name=re.compile(rf"^\s*{name}\s*$"))
             if b.count():
@@ -545,7 +556,7 @@ def run_mode(browser, ctx):
     kb = {"inline_keyboard": [[{"text": "✅ ارسال همه", "callback_data": f"cm:ok:{CHANNEL}"},
                                {"text": "❌ لغو", "callback_data": f"cm:no:{CHANNEL}"}]]}
     try:
-        requests.post(API + "/sendMessage", json={"chat_id": CHAT, "text": text, "reply_markup": kb}, timeout=20)
+        requests.post(API + "/sendMessage", json={"chat_id": CHAT, "text": text + f"\n\n{took()} تا اینجا", "reply_markup": kb}, timeout=20)
     except Exception:
         print("notify failed")
 
@@ -565,17 +576,24 @@ def read_plan(mid):
 
 def reply_to_row(pg, row, text):
     row.get_by_text(REPLY_RE).first.click(timeout=6000)
-    pg.wait_for_timeout(1200)
+    pg.wait_for_timeout(800)
     box = pg.get_by_placeholder(re.compile(r"پاسخ خود را بنویسید"))
     if box.count() == 0:
         box = pg.locator("textarea, [contenteditable=true]")
     box = box.last
     box.wait_for(timeout=8000)
     box.fill(text)
-    pg.wait_for_timeout(600)
+    pg.wait_for_timeout(300)
     pg.get_by_role("button", name=re.compile(r"ارسال پاسخ")).first.click(timeout=8000)
     box.wait_for(state="hidden", timeout=15000)
-    pg.wait_for_timeout(2500)
+    pg.wait_for_timeout(1200)
+
+
+def inf_nested(pg, key):
+    for inf in read_all(pg):
+        if inf["key"] == key:
+            return inf.get("nested", 1)
+    return 1
 
 
 def send_mode(browser, ctx):
@@ -599,7 +617,7 @@ def send_mode(browser, ctx):
         if row is None:
             missing += 1  # کامنت دیگه توی «بدون پاسخ» نیست (جواب داده شده یا حذف شده)
             continue
-        if row.locator(".comment").count() > 1:
+        if inf_nested(pg, key) > 1:
             missing += 1  # داخلش جواب هست؛ دست نمی‌زنیم
             continue
         try:
@@ -620,9 +638,9 @@ def send_mode(browser, ctx):
             if bad_in_row >= 2:
                 notify("⛔ دو بار پشت‌سرهم ناموفق بود؛ ادامه ندادم.")
                 break
-        time.sleep(random.uniform(3, 6))
+        time.sleep(random.uniform(2, 4))
     pg.evaluate("window.scrollTo(0, 0)")
-    notify_photo(shot(pg), f"✅ {done} پاسخ ارسال شد، {missing} تا رد شد (دیگه بی‌پاسخ نبودن)، {failed} تا ناموفق.")
+    notify_photo(shot(pg), f"✅ {done} پاسخ ارسال شد، {missing} تا رد شد (دیگه بی‌پاسخ نبودن)، {failed} تا ناموفق. {took()}")
     pg.close()
 
 
