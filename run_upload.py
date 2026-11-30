@@ -289,7 +289,7 @@ def image_parts(path):
     except Exception:
         return []
 
-def gemini(model, system, user, image=None):
+def gemini_text(model, system, user, image=None):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     if model.startswith("gemma"):
         body = {"contents": [{"role": "user", "parts": [{"text": system + "\n\n" + user}]}]}
@@ -318,8 +318,33 @@ def gemini(model, system, user, image=None):
     r.raise_for_status()
     parts = r.json()["candidates"][0]["content"]["parts"]
     t = "".join(p.get("text", "") for p in parts).strip()
-    t = re.sub(r"^```(?:json)?|```$", "", t, flags=re.M).strip()
-    return json.loads(t)
+    return re.sub(r"^```(?:json)?|```$", "", t, flags=re.M).strip()
+
+def parse_json_loose(t):
+    """جمینای گاهی JSON ناقص می‌ده (ویرگول اضافه آخر لیست، خط جدید داخل رشته، متن قبل/بعد از JSON)."""
+    t = t.strip()
+    try:
+        return json.loads(t, strict=False)
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", t, re.S)
+    if not m:
+        raise ValueError("JSON پیدا نشد")
+    body = m.group(0)
+    try:
+        return json.loads(body, strict=False)
+    except Exception:
+        return json.loads(re.sub(r",\s*([}\]])", r"\1", body), strict=False)
+
+def gemini(model, system, user, image=None):
+    for attempt in range(3):
+        t = gemini_text(model, system, user, image)
+        try:
+            return parse_json_loose(t)
+        except Exception as e:
+            print("gemini json parse failed, attempt", attempt + 1, str(e)[:100], "| head:", t[:120].replace("\n", " "))
+            time.sleep(2)
+    raise RuntimeError("جمینای سه بار خروجی نامعتبر داد؛ همین ویدیو رو دوباره بفرست یا با /models مدل دیگه‌ای انتخاب کن")
 
 def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
     missing = (not f.get("title")) or (not f.get("category")) or len(f["tags"]) < MIN_TAGS
