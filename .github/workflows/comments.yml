@@ -6,6 +6,8 @@ on:
         default: "main"
       mode:
         default: "scan"
+      url:
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -25,6 +27,7 @@ jobs:
         env:
           CHANNEL: ${{ inputs.channel }}
           MODE: ${{ inputs.mode }}
+          COMMENTS_URL: ${{ inputs.url }}
           ALL_SECRETS: ${{ toJSON(secrets) }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
