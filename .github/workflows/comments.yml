@@ -1,0 +1,33 @@
+name: aparat-comments
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        default: "main"
+      mode:
+        default: "scan"
+permissions:
+  contents: read
+concurrency:
+  group: aparat-comments
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q --disable-pip-version-check playwright requests && playwright install --with-deps chromium
+      - run: python run_comments.py
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          MODE: ${{ inputs.mode }}
+          ALL_SECRETS: ${{ toJSON(secrets) }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
+          APARAT_USER: ${{ secrets.APARAT_USER }}
+          APARAT_PASS: ${{ secrets.APARAT_PASS }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
