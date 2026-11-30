@@ -9,7 +9,9 @@ CHAT = os.environ["TG_OWNER_ID"]
 CHANNEL = (os.environ.get("CHANNEL") or "main").strip().lower() or "main"
 MODE = (os.environ.get("MODE") or "scan").strip().lower()
 API = f"https://api.telegram.org/bot{TOKEN}"
-URL = "https://www.aparat.com/dashboard/comments"
+_path = (os.environ.get("COMMENTS_URL") or "").strip()
+# مسیر دلخواه فقط داخل /dashboard مجازه (ورودی workflow عمومیه)
+URL = "https://www.aparat.com" + (_path if re.fullmatch(r"/dashboard[\w/\-?=&%.]*", _path) else "/dashboard/comments")
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
 
 
@@ -25,6 +27,7 @@ def aparat_creds(ch):
 
 
 USER, PASS = aparat_creds(CHANNEL)
+PW = None
 
 
 def notify(text):
@@ -190,13 +193,71 @@ def parse_card(card):
     return lines
 
 
-def scan(ctx):
+def discover(ctx):
+    """صفحه‌ی کامنت‌ها پیدا نشد: لینک‌های داخل داشبورد (آدرس و متن) رو از صفحه‌ی لیست پخش که قبلاً جواب داده می‌خونه."""
     pg = ctx.new_page()
-    pg.goto(URL, timeout=45000)
-    pg.wait_for_timeout(4000)
-    scroll_all(pg)
+    try:
+        pg.goto("https://www.aparat.com/dashboard/myvideos/playlist", timeout=45000)
+        pg.wait_for_timeout(4000)
+        notify_photo(pg.screenshot(), "📸 صفحه‌ی لیست پخش داشبورد (برای پیدا کردن لینک بخش دیدگاه‌ها)")
+        rows = pg.evaluate("""() => {
+            const seen = new Set(), out = [];
+            for (const a of document.querySelectorAll('a[href]')) {
+                const h = a.getAttribute('href') || '';
+                if (!/dashboard|comment/i.test(h) && !/دیدگاه|نظر/.test(a.innerText || '')) continue;
+                const t = (a.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 40);
+                const k = h + '|' + t;
+                if (seen.has(k)) continue;
+                seen.add(k); out.push(h + '    ' + t);
+            }
+            return out;
+        }""")
+        notify_doc("dashboard_links.txt", "\n".join(rows) or "هیچ لینکی پیدا نشد", f"لینک‌های داشبورد ({len(rows)} تا)")
+    except Exception as e:
+        notify(f"⚠️ پیدا کردن لینک‌های داشبورد ناموفق ({type(e).__name__}).")
+    finally:
+        pg.close()
+
+
+def open_comments(browser, state):
+    """آدرس /dashboard/comments روی دسکتاپ صفحه‌ی کانالی به اسم dashboard رو باز کرد (۰ کامنت).
+    توی گوشی درست باز می‌شه، پس با همون نشست (کوکی‌ها؛ بدون لاگین دوباره و بدون ساختن دستگاه جدید) با ظاهر موبایل امتحان می‌کنیم."""
+    dev = PW.devices.get("Pixel 7") or PW.devices["Pixel 5"]
+    dev = {k: v for k, v in dev.items() if k != "default_browser_type"}
+    attempts = [
+        ("صفحه‌ی باریک با UA دسکتاپ", dict(viewport={"width": 412, "height": 2400})),
+        ("اندروید (Pixel)", dict(**dev)),
+    ]
+    for label, kw in attempts:
+        c = browser.new_context(storage_state=state, locale="fa-IR", timezone_id="Asia/Tehran", **kw)
+        pg = c.new_page()
+        try:
+            pg.goto(URL, timeout=45000)
+            pg.wait_for_timeout(4000)
+            scroll_all(pg)
+            n = pg.locator(REPLY_BTN).count()
+        except Exception as e:
+            n = 0
+            notify(f"⚠️ [{label}] باز کردن صفحه ناموفق ({type(e).__name__}).")
+        notify(f"ℹ️ [{label}] آدرس بعد از باز شدن: {pg.url} | دکمه‌ی «پاسخ»: {n}")
+        if n:
+            return pg, label
+        try:
+            notify_photo(pg.screenshot(), f"📸 [{label}] دکمه‌ی «پاسخ» پیدا نشد")
+        except Exception:
+            pass
+        c.close()
+    return None, ""
+
+
+def scan(browser, ctx):
+    pg, how = open_comments(browser, ctx.storage_state())
+    if pg is None:
+        notify("⚠️ با هیچ‌کدوم از حالت‌ها دکمه‌ی «پاسخ» پیدا نشد. لینک‌های داشبورد رو می‌خونم.")
+        discover(ctx)
+        return
     total_before = pg.locator(REPLY_BTN).count()
-    notify_photo(pg.screenshot(), f"📸 صفحه‌ی دیدگاه‌ها بدون فیلتر. تعداد دکمه‌ی «پاسخ»: {total_before}")
+    notify_photo(pg.screenshot(), f"📸 صفحه‌ی دیدگاه‌ها بدون فیلتر (حالت: {how}). تعداد دکمه‌ی «پاسخ»: {total_before}")
     ch = chips(pg)
     # فیلتر «بدون ...» (متنش توی عکس بریده شده؛ فرض: «بدون پاسخ»)
     clicked = ""
@@ -235,7 +296,9 @@ def main():
     if MODE != "scan":
         notify(f"ℹ️ حالت «{MODE}» هنوز ساخته نشده؛ فقط scan فعاله.")
         sys.exit(0)
+    global PW
     with sync_playwright() as p:
+        PW = p
         browser = p.chromium.launch()
         ctx = browser.new_context(locale="fa-IR", timezone_id="Asia/Tehran", viewport={"width": 1280, "height": 2200})
         pg = ctx.new_page()
@@ -250,7 +313,7 @@ def main():
             sys.exit(1)
         pg.close()
         try:
-            scan(ctx)
+            scan(browser, ctx)
         except Exception as e:
             print("stage failed: scan")
             notify(f"❌ اسکن کامنت‌ها ناموفق: {type(e).__name__}: {str(e)[:300]}")
