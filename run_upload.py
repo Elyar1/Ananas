@@ -565,8 +565,17 @@ def set_cover(page, cover_path):
 LEAD_MIN = 35  # آپارات: زمان‌بندی باید بیش از ۳۰ دقیقه بعد باشه؛ ۵ دقیقه حاشیه‌ی اطمینان
 
 def next_slot(k):
-    start = dt.datetime.strptime(SCHED_START, "%Y-%m-%d %H:%M").replace(tzinfo=TEHRAN)
-    slot = start + dt.timedelta(minutes=SCHED_STEP * k)
+    fmt = "%Y-%m-%d %H:%M"
+    parts = [x.strip() for x in SCHED_START.split(",") if x.strip()]
+    starts = [dt.datetime.strptime(x, fmt).replace(tzinfo=TEHRAN) for x in parts]
+    if len(starts) > 1:
+        # حالت بازه‌های پیشنهادی: Worker برای هر ویدیو یک زمان جدا فرستاده
+        if k < len(starts):
+            slot = starts[k]
+        else:
+            slot = starts[-1] + dt.timedelta(minutes=60 * (k - len(starts) + 1))
+    else:
+        slot = starts[0] + dt.timedelta(minutes=SCHED_STEP * k)
     earliest = (dt.datetime.now(TEHRAN) + dt.timedelta(minutes=LEAD_MIN)).replace(second=0, microsecond=0)
     if slot < earliest:
         slot = earliest
