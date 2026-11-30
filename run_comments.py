@@ -110,22 +110,27 @@ def cleanup_devices(ctx):
 
 
 # ---------------- خواندن صفحه‌ی دیدگاه‌ها ----------------
-REPLY_BTN = "button:text-is('پاسخ')"
+REPLY_RE = re.compile(r"^\s*پاسخ\s*$")
+
+
+def reply_btns(page):
+    """اولین اجرا با button:text-is('پاسخ') صفر پیدا کرد در حالی که کامنت‌ها توی اسکرین‌شات بودن؛ پس بر اساس متن (هر تگی) می‌گیریم."""
+    return page.get_by_text(REPLY_RE)
 
 
 def cards(page):
     """هر دکمه‌ی «پاسخ» یک کامنت است؛ کارت = بالاترین جد که فقط یک دکمه‌ی «پاسخ» داره."""
     out = []
-    btns = page.locator(REPLY_BTN)
+    btns = reply_btns(page)
     for i in range(btns.count()):
-        out.append(btns.nth(i).locator("xpath=ancestor::*[count(.//button[normalize-space()='پاسخ'])=1][last()]"))
+        out.append(btns.nth(i).locator("xpath=ancestor::*[count(.//*[normalize-space(text())='پاسخ'])=1][last()]"))
     return out
 
 
 def scroll_all(page, rounds=6):
     last = -1
     for _ in range(rounds):
-        n = page.locator(REPLY_BTN).count()
+        n = reply_btns(page).count()
         if n == last:
             break
         last = n
@@ -225,17 +230,17 @@ def open_comments(browser, state):
     dev = PW.devices.get("Pixel 7") or PW.devices["Pixel 5"]
     dev = {k: v for k, v in dev.items() if k != "default_browser_type"}
     attempts = [
-        ("صفحه‌ی باریک با UA دسکتاپ", dict(viewport={"width": 412, "height": 2400})),
         ("اندروید (Pixel)", dict(**dev)),
+        ("صفحه‌ی باریک با UA دسکتاپ", dict(viewport={"width": 412, "height": 2400})),
     ]
     for label, kw in attempts:
         c = browser.new_context(storage_state=state, locale="fa-IR", timezone_id="Asia/Tehran", **kw)
         pg = c.new_page()
         try:
             pg.goto(URL, timeout=45000)
-            pg.wait_for_timeout(4000)
+            pg.wait_for_timeout(7000)
             scroll_all(pg)
-            n = pg.locator(REPLY_BTN).count()
+            n = reply_btns(pg).count()
         except Exception as e:
             n = 0
             notify(f"⚠️ [{label}] باز کردن صفحه ناموفق ({type(e).__name__}).")
@@ -256,7 +261,7 @@ def scan(browser, ctx):
         notify("⚠️ با هیچ‌کدوم از حالت‌ها دکمه‌ی «پاسخ» پیدا نشد. لینک‌های داشبورد رو می‌خونم.")
         discover(ctx)
         return
-    total_before = pg.locator(REPLY_BTN).count()
+    total_before = reply_btns(pg).count()
     notify_photo(pg.screenshot(), f"📸 صفحه‌ی دیدگاه‌ها بدون فیلتر (حالت: {how}). تعداد دکمه‌ی «پاسخ»: {total_before}")
     ch = chips(pg)
     # فیلتر «بدون ...» (متنش توی عکس بریده شده؛ فرض: «بدون پاسخ»)
