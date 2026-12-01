@@ -16,6 +16,8 @@ on:
         default: ""
       desc:
         default: "1"
+      onvan:
+        default: "0"
 permissions:
   contents: read
 concurrency:
@@ -38,6 +40,7 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           ALL_SECRETS: ${{ toJSON(secrets) }}
           SCHED_START: ${{ inputs.sched_start }}
+          ONVAN: ${{ inputs.onvan }}
           SCHED_STEP: ${{ inputs.sched_step }}
           DESC_AI: ${{ inputs.desc }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
