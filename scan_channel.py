@@ -24,7 +24,7 @@ POP_RE = re.compile(r"^\s*محبوب[\u200c ]?ترین\s*$")
 SEP_RE = re.compile(r"[؛;,،:|/\\\-–—•·]+")
 COLS = ["tab", "rank", "rank_pop", "id", "url", "title", "title_len", "doc_title", "og_title", "seps", "n_segments",
         "seg1_before_semicolon", "tags_n", "tags", "hashtags_n", "hashtags", "desc_len", "desc", "desc_src",
-        "views", "likes", "like_pct", "published", "published_rel", "duration_s"]
+        "views", "likes", "like_pct", "published", "published_rel", "duration_s", "panel", "retried"]
 
 # همه‌ی داده‌ی لازم رو با یک فراخوانی از صفحه می‌خونه
 PAGE_JS = r"""() => {
@@ -77,11 +77,11 @@ def notify_doc(name, data, caption=""):
 
 def to_int(s):
     s = str(s or "").translate(FA).replace("٬", ",").replace("٫", ".")
-    m = re.search(r"(\d[\d,]*\.?\d*)\s*(هزار|میلیون|میلیارد)?", s)
+    m = re.search(r"(\d[\d,]*\.?\d*)\s*(هزار|میلیون|میلیارد|[KkMm])?", s)
     if not m:
         return None
     v = float(m.group(1).replace(",", ""))
-    v *= {"هزار": 1e3, "میلیون": 1e6, "میلیارد": 1e9}.get(m.group(2), 1)
+    v *= {"هزار": 1e3, "میلیون": 1e6, "میلیارد": 1e9, "K": 1e3, "M": 1e6}.get((m.group(2) or "").upper() if m.group(2) and m.group(2).isascii() else m.group(2), 1)
     return int(round(v))
 
 
@@ -125,13 +125,16 @@ FOLLOW_RE = re.compile(r"دنبال[\u200c ]?کننده")
 
 
 def desc_from_body(body, chips):
-    # متن بعد از آخرین برچسب تا قبل از بلوک کانال («اسم کانال ⏎ N دنبال کننده»)
+    # شروع: بعد از ردیف برچسب‌ها (خط‌هایی که دقیقاً «#برچسب» هستن)؛ پایان: قبل از «دیدگاه ها» یا بخش «N لحظه»
     lines = [l.strip() for l in body.split("\n")]
+    chip_set = {"#" + c for c in chips}
+    idx = [i for i, l in enumerate(lines) if l in chip_set]
     start = -1
-    for i, l in enumerate(lines):
-        if l.startswith("#") and any(c and c in l for c in chips):
-            start = i
-    if start < 0:
+    if idx:
+        start = idx[0]
+        while start + 1 in idx:
+            start += 1
+    else:
         for i, l in enumerate(lines):
             if l in ("تاریخ انتشار", "پسند"):
                 start = i
@@ -139,10 +142,26 @@ def desc_from_body(body, chips):
         return ""
     out = []
     for i in range(start + 1, len(lines)):
-        if FOLLOW_RE.search(lines[i]) or (i + 1 < len(lines) and FOLLOW_RE.search(lines[i + 1])):
+        l = lines[i]
+        if re.fullmatch(r"دیدگاه[\u200c ]?ها", l) or FOLLOW_RE.search(l):
             break
-        out.append(lines[i])
+        if re.fullmatch(r"\d+\s*لحظه", l):
+            if out:
+                out.pop()  # عنوان تکراری بخش لحظه‌ها
+            break
+        out.append(l)
+    while out and out[-1] in ("", "نمایش بیشتر", "بیشتر"):
+        out.pop()
     return "\n".join(out).strip()
+
+
+def likes_desktop(body):
+    # توی نمای دسکتاپ شمار پسند بدون برچسبه: خط عددی بعد از «دنبال کردن» که بعدش «دیدگاه‌ها» میاد
+    L = [l.strip() for l in body.split("\n")]
+    for i, l in enumerate(L):
+        if "دنبال کردن" in l and i + 2 < len(L) and re.fullmatch(r"[\d۰-۹][\d۰-۹,\.٬]*\s*[KkMmهزارمیلیون]*", L[i + 1]) and "دیدگاه" in L[i + 2]:
+            return to_int(L[i + 1])
+    return None
 
 
 def parse(d, vid, tab, rank):
@@ -153,10 +172,7 @@ def parse(d, vid, tab, rank):
     segs = [s for s in SEP_RE.split(title) if s.strip()]
     chips = [e["t"].lstrip("#").strip() for e in (d.get("hash_elems") or []) if e.get("blue")]
     tags = list(dict.fromkeys(c for c in chips if c))
-    rest = body
-    for c in tags:
-        rest = rest.replace("#" + c, " ")
-    hashtags = list(dict.fromkeys(re.findall(r"#[^\s#]+", rest)))
+    hashtags = []
     desc, desc_src = "", ""
     for src, val in (("ld", ld.get("description")), ("og", d.get("og_desc")), ("meta", d.get("meta_desc"))):
         if val and str(val).strip():
@@ -165,6 +181,7 @@ def parse(d, vid, tab, rank):
     if not desc:
         desc = desc_from_body(body, tags)
         desc_src = "body" if desc else ""
+    hashtags = list(dict.fromkeys(re.findall(r"#[^\s#]+", desc)))
     views = None
     st = ld.get("interactionStatistic")
     for s in (st if isinstance(st, list) else [st] if st else []):
@@ -174,6 +191,8 @@ def parse(d, vid, tab, rank):
     if views is None:
         views = stat_before(body, "بازدید")
     likes = stat_before(body, r"پسند(?!ید)")
+    if likes is None:
+        likes = likes_desktop(body)
     rel = re.search(r"([^\n]{1,40})\n\s*تاریخ انتشار", body)
     rel_txt = rel.group(1).strip() if rel else ""
     if not rel_txt:
@@ -190,7 +209,7 @@ def parse(d, vid, tab, rank):
         "tags_n": len(tags), "tags": " | ".join(tags), "hashtags_n": len(hashtags), "hashtags": " ".join(hashtags[:40]),
         "desc_len": len(desc), "desc": desc[:2000], "desc_src": desc_src,
         "views": views, "likes": likes, "like_pct": round(likes * 100 / views, 2) if views and likes is not None else "",
-        "published": str(ld.get("uploadDate") or ""), "published_rel": rel_txt, "duration_s": dur,
+        "published": str(ld.get("uploadDate") or ""), "published_rel": rel_txt, "duration_s": dur, "panel": "", "retried": "",
     }
 
 
@@ -338,6 +357,9 @@ def main():
             todo = [(t, i + 1, v) for t, ids in lists.items() for i, v in enumerate(ids)]
             fails = 0
             for k, (tab, rank, vid) in enumerate(todo):
+                if time.time() - T0 > 33 * 60:  # سقف زمان workflow ۴۰ دقیقه‌ست؛ قبلش نتیجه‌ی ناقص رو می‌فرستیم
+                    notify("⏱ زمان اسکن به ۳۳ دقیقه رسید؛ نتیجه‌ی ناقص فرستاده می‌شه.")
+                    break
                 if vid in done:
                     done[vid]["tab"] = "new+pop"
                     done[vid]["rank_pop"] = rank
@@ -345,6 +367,14 @@ def main():
                 try:
                     d, how = load_video(page, vid)
                     r = parse(d, vid, tab, rank)
+                    r["panel"] = how
+                    if len(rows) > 0 and r["views"] is not None and not r["tags_n"]:
+                        # بدون برچسب: یک بار دوباره بارگذاری (ممکنه پنل باز نشده باشه)
+                        d_b, how_b = load_video(page, vid)
+                        r_b = parse(d_b, vid, tab, rank)
+                        if r_b["tags_n"]:
+                            d, how, r = d_b, how_b, r_b
+                        r["panel"], r["retried"] = how, 1
                     if len(rows) == 0 and not (r["tags_n"] or r["hashtags_n"]):
                         # دسکتاپ برچسب نداد: همون ویدیو رو با نمای موبایل امتحان می‌کنیم و اگه جواب داد، بقیه هم موبایلی خونده می‌شن
                         ctx2 = make_ctx(browser, p, True)
@@ -354,6 +384,7 @@ def main():
                         r2 = parse(d2, vid, tab, rank)
                         if r2["tags_n"] or r2["hashtags_n"]:
                             page, ctx, d, how, r, mode = page2, ctx2, d2, how2, r2, "موبایل"
+                            r["panel"] = how
                         else:
                             ctx2.close()
                     if tab == "pop":
