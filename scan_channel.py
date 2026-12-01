@@ -29,11 +29,14 @@ COLS = ["tab", "rank", "rank_pop", "id", "url", "title", "title_len", "doc_title
 # همه‌ی داده‌ی لازم رو با یک فراخوانی از صفحه می‌خونه
 PAGE_JS = r"""() => {
   const m = n => { const e = document.querySelector('meta[property="' + n + '"],meta[name="' + n + '"]'); return e ? (e.content || '') : ''; };
-  const chips = [...document.querySelectorAll('a')].map(a => (a.innerText || '').trim()).filter(t => t.startsWith('#') && t.length < 80);
+  const hash_elems = [...document.querySelectorAll('a,button,span,div,p,li')]
+    .filter(e => e.children.length === 0 && (e.innerText || '').trim().startsWith('#') && (e.innerText || '').trim().length < 80)
+    .slice(0, 80).map(e => { const c = (getComputedStyle(e).color.match(/\d+/g) || [0, 0, 0]).map(Number);
+      return { t: e.innerText.trim(), tag: e.tagName, color: c.slice(0, 3).join(','), blue: e.tagName === 'A' || (c[2] > 150 && c[0] < 120) }; });
   const h1 = document.querySelector('h1');
   return { doc_title: document.title || '', og_title: m('og:title'), og_desc: m('og:description'), meta_desc: m('description'),
            keywords: m('keywords'), h1: h1 ? (h1.innerText || '').trim() : '', body: document.body ? document.body.innerText : '',
-           chips: chips, ld: [...document.querySelectorAll('script[type="application/ld+json"]')].map(s => s.textContent || '') };
+           hash_elems: hash_elems, ld: [...document.querySelectorAll('script[type="application/ld+json"]')].map(s => s.textContent || '') };
 }"""
 ID_JS = r"""() => { const out = []; const seen = new Set();
   for (const a of document.querySelectorAll('a[href]')) {
@@ -118,20 +121,50 @@ def stat_before(body, label):
     return to_int(m.group(1)) if m else None
 
 
+FOLLOW_RE = re.compile(r"دنبال[\u200c ]?کننده")
+
+
+def desc_from_body(body, chips):
+    # متن بعد از آخرین برچسب تا قبل از بلوک کانال («اسم کانال ⏎ N دنبال کننده»)
+    lines = [l.strip() for l in body.split("\n")]
+    start = -1
+    for i, l in enumerate(lines):
+        if l.startswith("#") and any(c and c in l for c in chips):
+            start = i
+    if start < 0:
+        for i, l in enumerate(lines):
+            if l in ("تاریخ انتشار", "پسند"):
+                start = i
+    if start < 0:
+        return ""
+    out = []
+    for i in range(start + 1, len(lines)):
+        if FOLLOW_RE.search(lines[i]) or (i + 1 < len(lines) and FOLLOW_RE.search(lines[i + 1])):
+            break
+        out.append(lines[i])
+    return "\n".join(out).strip()
+
+
 def parse(d, vid, tab, rank):
     ld = video_ld(d)
     body = d.get("body") or ""
     title = (d.get("h1") or ld.get("name") or d.get("og_title") or d.get("doc_title") or "").strip()
     seps = SEP_RE.findall(title)
     segs = [s for s in SEP_RE.split(title) if s.strip()]
-    chips = [c.lstrip("#").strip() for c in (d.get("chips") or [])]
+    chips = [e["t"].lstrip("#").strip() for e in (d.get("hash_elems") or []) if e.get("blue")]
     tags = list(dict.fromkeys(c for c in chips if c))
-    hashtags = list(dict.fromkeys(re.findall(r"#[^\s#]+", body)))
+    rest = body
+    for c in tags:
+        rest = rest.replace("#" + c, " ")
+    hashtags = list(dict.fromkeys(re.findall(r"#[^\s#]+", rest)))
     desc, desc_src = "", ""
     for src, val in (("ld", ld.get("description")), ("og", d.get("og_desc")), ("meta", d.get("meta_desc"))):
         if val and str(val).strip():
             desc, desc_src = str(val).strip(), src
             break
+    if not desc:
+        desc = desc_from_body(body, tags)
+        desc_src = "body" if desc else ""
     views = None
     st = ld.get("interactionStatistic")
     for s in (st if isinstance(st, list) else [st] if st else []):
@@ -142,6 +175,10 @@ def parse(d, vid, tab, rank):
         views = stat_before(body, "بازدید")
     likes = stat_before(body, r"پسند(?!ید)")
     rel = re.search(r"([^\n]{1,40})\n\s*تاریخ انتشار", body)
+    rel_txt = rel.group(1).strip() if rel else ""
+    if not rel_txt:
+        m2 = re.search(r"(\d+\s*(?:ثانیه|دقیقه|ساعت|روز|هفته|ماه|سال)\s*پیش)", body.translate(FA))
+        rel_txt = m2.group(1) if m2 else ""
     dur = iso_secs(ld.get("duration"))
     if dur is None:
         m = re.search(r"\d{1,2}:\d{2}\s*/\s*(\d{1,2}:(?:\d{2}:)?\d{2})", body.translate(FA))
@@ -153,7 +190,7 @@ def parse(d, vid, tab, rank):
         "tags_n": len(tags), "tags": " | ".join(tags), "hashtags_n": len(hashtags), "hashtags": " ".join(hashtags[:40]),
         "desc_len": len(desc), "desc": desc[:2000], "desc_src": desc_src,
         "views": views, "likes": likes, "like_pct": round(likes * 100 / views, 2) if views and likes is not None else "",
-        "published": str(ld.get("uploadDate") or ""), "published_rel": rel.group(1).strip() if rel else "", "duration_s": dur,
+        "published": str(ld.get("uploadDate") or ""), "published_rel": rel_txt, "duration_s": dur,
     }
 
 
@@ -176,12 +213,12 @@ def summary(rows):
             f"میانه‌ی تعداد برچسب: {med(tg)}\nمیانه‌ی بازدید: {med(vv)}")
 
 
-def probe_report(r, d):
+def probe_report(r, d, how=""):
     def f(label, val):
         s = str(val)
         return f"{'✅' if val not in ('', None, 0) else '⚠️'} {label}: {s[:90]}"
     return "\n".join([
-        "🔬 نمونه‌ی اول (برای تأیید سلکتورها):",
+        "🔬 نمونه‌ی اول (برای تأیید سلکتورها): " + how,
         f("عنوان", r["title"]), f("عنوان تب", r["doc_title"]), f("برچسب‌ها (تعداد)", f"{r['tags_n']}  {r['tags']}"),
         f("هشتگ‌های صفحه (تعداد)", r["hashtags_n"]), f("توضیحات (طول، منبع)", f"{r['desc_len']} {r['desc_src']}"),
         f("بازدید", r["views"]), f("پسند", r["likes"]), f("تاریخ", r["published"] or r["published_rel"]),
@@ -189,11 +226,12 @@ def probe_report(r, d):
     ])
 
 
-def probe_debug(d):
+def probe_debug(d, how=""):
     ld = video_ld(d)
     return "\n".join([
+        "mode/expand: " + how,
         "doc_title: " + d.get("doc_title", ""), "h1: " + d.get("h1", ""), "og_title: " + d.get("og_title", ""),
-        "keywords: " + d.get("keywords", ""), "chips: " + json.dumps(d.get("chips"), ensure_ascii=False),
+        "keywords: " + d.get("keywords", ""), "hash_elems: " + json.dumps(d.get("hash_elems"), ensure_ascii=False),
         "ld_keys: " + ",".join(ld.keys()), "ld_blocks: " + str(len(d.get("ld") or [])),
         "---- body[:3500] ----", (d.get("body") or "")[:3500],
     ])
@@ -225,14 +263,52 @@ def collect(page, tab_re, want, required):
     return best
 
 
+VIEWS_RE = re.compile(r"[\d۰-۹][\d۰-۹,\.٬]*\s*(?:هزار|میلیون|میلیارد)?\s*بازدید")
+MORE_RE = re.compile(r"^\s*(توضیحات|نمایش بیشتر|بیشتر)\s*$")
+PANEL_OK_JS = """() => document.body.innerText.includes('تاریخ انتشار') || [...document.querySelectorAll('a,button,span,div,p,li')].some(e => e.children.length === 0 && (e.innerText || '').trim().startsWith('#'))"""
+PREF = {"name": ""}  # روشی که اولین بار جواب داد، برای بقیه‌ی ویدیوها اول امتحان می‌شه
+
+
+def expand(page):
+    # پنل توضیحات (برچسب‌ها و توضیحات) پیش‌فرض بسته‌ست؛ با لمس خط بازدید یا عنوان باز می‌شه
+    tries = {
+        "views": lambda: page.get_by_text(VIEWS_RE).first,
+        "title": lambda: page.locator("h1").first,
+        "more": lambda: page.get_by_text(MORE_RE).first,
+    }
+    order = ([PREF["name"]] if PREF["name"] else []) + [k for k in tries if k != PREF["name"]]
+    for name in order:
+        try:
+            tries[name]().click(timeout=2500)
+            page.wait_for_timeout(1300)
+            if page.evaluate(PANEL_OK_JS):
+                PREF["name"] = name
+                return name
+        except Exception:
+            continue
+    return ""
+
+
 def load_video(page, vid):
     page.goto(f"https://www.aparat.com/v/{vid}", wait_until="domcontentloaded", timeout=45000)
     try:
         page.wait_for_function("() => { const h = document.querySelector('h1'); return h && h.innerText.trim().length > 3; }", timeout=15000)
+        page.wait_for_function("() => /بازدید/.test(document.body.innerText)", timeout=10000)
     except Exception:
         pass
-    page.wait_for_timeout(1200)
-    return page.evaluate(PAGE_JS)
+    page.wait_for_timeout(1500)
+    how = expand(page)
+    return page.evaluate(PAGE_JS), how
+
+
+def make_ctx(browser, p, mobile):
+    kw = dict(locale="fa-IR", timezone_id="Asia/Tehran")
+    if mobile:
+        c = browser.new_context(**(p.devices.get("Pixel 7") or p.devices["Pixel 5"]), **kw)
+    else:
+        c = browser.new_context(viewport={"width": 1280, "height": 2200}, **kw)
+    c.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "media", "font") else r.continue_())
+    return c
 
 
 def main():
@@ -244,9 +320,9 @@ def main():
     stamp = time.strftime("%Y%m%d_%H%M")
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        ctx = browser.new_context(locale="fa-IR", timezone_id="Asia/Tehran", viewport={"width": 1280, "height": 2200})
-        ctx.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "media", "font") else r.continue_())
+        ctx = make_ctx(browser, p, False)
         page = ctx.new_page()
+        mode = "دسکتاپ"
         try:
             lists = {}
             for tab, rx, n in (("new", NEW_RE, N_NEW), ("pop", POP_RE, N_POP)):
@@ -267,8 +343,19 @@ def main():
                     done[vid]["rank_pop"] = rank
                     continue
                 try:
-                    d = load_video(page, vid)
+                    d, how = load_video(page, vid)
                     r = parse(d, vid, tab, rank)
+                    if len(rows) == 0 and not (r["tags_n"] or r["hashtags_n"]):
+                        # دسکتاپ برچسب نداد: همون ویدیو رو با نمای موبایل امتحان می‌کنیم و اگه جواب داد، بقیه هم موبایلی خونده می‌شن
+                        ctx2 = make_ctx(browser, p, True)
+                        page2 = ctx2.new_page()
+                        PREF["name"] = ""
+                        d2, how2 = load_video(page2, vid)
+                        r2 = parse(d2, vid, tab, rank)
+                        if r2["tags_n"] or r2["hashtags_n"]:
+                            page, ctx, d, how, r, mode = page2, ctx2, d2, how2, r2, "موبایل"
+                        else:
+                            ctx2.close()
                     if tab == "pop":
                         r["rank_pop"], r["rank"] = rank, ""
                     if not r["title"]:
@@ -287,14 +374,15 @@ def main():
                 rows.append(r)
                 done[vid] = r
                 if len(rows) == 1:
-                    notify(probe_report(r, d))
-                    notify_doc("probe_debug.txt", probe_debug(d))
+                    how_txt = f"حالت {mode}، باز کردن پنل: {how or 'نشد'}"
+                    notify(probe_report(r, d, how_txt))
+                    notify_doc("probe_debug.txt", probe_debug(d, how_txt))
                     try:
                         notify_photo(page.screenshot(), "صفحه‌ی اولین ویدیو (بدون تصویر و ویدیو)")
                     except Exception:
                         pass
-                    if r["views"] is None:
-                        notify("⚠️ بازدید خونده نشد؛ اسکن متوقف شد تا سلکتور درست بشه (probe_debug.txt رو نگاه کن).")
+                    if r["views"] is None or not (r["tags_n"] or r["hashtags_n"]):
+                        notify("⚠️ بازدید یا برچسب‌ها خونده نشد؛ اسکن متوقف شد تا سلکتور درست بشه (probe_debug.txt و اسکرین‌شات رو نگاه کن).")
                         raise RuntimeError("probe failed")
                 elif len(rows) % 25 == 0:
                     notify(f"⏳ {len(rows)} ویدیو خونده شد ({took()})")
