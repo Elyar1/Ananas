@@ -1,0 +1,32 @@
+name: aparat-scan
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        default: "colorful"
+      n_new:
+        default: "100"
+      n_pop:
+        default: "50"
+permissions:
+  contents: read
+concurrency:
+  group: aparat-scan
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q --disable-pip-version-check playwright requests && playwright install --with-deps chromium
+      - run: python scan_channel.py
+        env:
+          SLUG: ${{ inputs.slug }}
+          N_NEW: ${{ inputs.n_new }}
+          N_POP: ${{ inputs.n_pop }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
