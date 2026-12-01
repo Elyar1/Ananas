@@ -124,6 +124,16 @@ def stat_before(body, label):
 FOLLOW_RE = re.compile(r"دنبال[\u200c ]?کننده")
 
 
+AD_RES = [re.compile(r"نکات مهم این درس[\s\S]*?امتحان کن\n?"), re.compile(r"با آپارات موزیک[\s\S]*?دانلود اپلیکیشن\n?")]
+
+
+def strip_ads(text):
+    # ویجت‌های تبلیغاتی آپارات (فیلیمو مدرسه، آپارات موزیک) که اول توضیحات میان
+    for rx in AD_RES:
+        text = rx.sub("", text)
+    return text
+
+
 def desc_from_body(body, chips):
     # شروع: بعد از ردیف برچسب‌ها (خط‌هایی که دقیقاً «#برچسب» هستن)؛ پایان: قبل از «دیدگاه ها» یا بخش «N لحظه»
     lines = [l.strip() for l in body.split("\n")]
@@ -152,7 +162,7 @@ def desc_from_body(body, chips):
         out.append(l)
     while out and out[-1] in ("", "نمایش بیشتر", "بیشتر"):
         out.pop()
-    return "\n".join(out).strip()
+    return strip_ads("\n".join(out)).strip()
 
 
 def likes_desktop(body):
@@ -274,11 +284,18 @@ def collect(page, tab_re, want, required):
             best, still = ids, 0
         else:
             still += 1
-        if still >= 5:
+        if still >= 8:
             break
-        page.mouse.wheel(0, 5000)
+        page.mouse.move(640, 700)
+        page.mouse.wheel(0, 6000)
+        page.keyboard.press("End")
         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-        page.wait_for_timeout(1200)
+        page.evaluate("document.querySelectorAll('*').forEach(e => { if (e.scrollHeight > e.clientHeight + 50 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)) e.scrollTop = e.scrollHeight; })")
+        try:
+            page.get_by_text(re.compile(r"^\s*(نمایش بیشتر|بارگذاری بیشتر|ویدیوهای بیشتر)\s*$")).first.click(timeout=400)
+        except Exception:
+            pass
+        page.wait_for_timeout(1500)
     return best
 
 
@@ -352,6 +369,8 @@ def main():
                     notify_photo(page.screenshot(), f"❌ لیست «{tab}» خالیه یا تب پیدا نشد.")
                     sys.exit(1)
                 lists[tab] = ids[:n]
+                if len(ids) < n:
+                    notify_photo(page.screenshot(), f"⚠️ از «{tab}» فقط {len(ids)} از {n} لینک لود شد؛ اسکرول بیشتر لود نکرد.")
             notify("📋 لیست‌ها خوانده شد: " + " | ".join(f"{k}: {len(v)} از {N_NEW if k == 'new' else N_POP}" for k, v in lists.items()) +
                    "\nدر حال خواندن صفحه‌ی ویدیوها (نمونه‌ی اول تا چند ثانیه‌ی دیگه میاد).")
             todo = [(t, i + 1, v) for t, ids in lists.items() for i, v in enumerate(ids)]
