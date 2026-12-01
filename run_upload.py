@@ -1,4 +1,4 @@
-import os, re, sys, json, time, base64, atexit, difflib, subprocess, datetime as dt
+import os, re, sys, json, time, base64, atexit, difflib, random, subprocess, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -26,6 +26,7 @@ MODEL = os.environ.get("MODEL") or "gemini-3.5-flash-lite"
 SCHED_START = os.environ.get("SCHED_START", "").strip()
 SCHED_STEP = int(os.environ.get("SCHED_STEP") or 0)
 DESC_AI = (os.environ.get("DESC_AI") or "1").strip() != "0"  # /tozih off: جمینای توضیحات نمی‌نویسه
+ONVAN_PRO = (os.environ.get("ONVAN") or "0").strip() == "1"  # /onvan pro on: پرامپت «عنوان پرو»
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
 MIN_TAGS, MAX_TAGS = 3, 5
 PL_MAX, PL_WARN = 100, 90
@@ -67,7 +68,7 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 - First choose the main search phrase: what a Persian-speaking viewer would type in Google to find this video (2-4 words, taken from the caption). Never invent facts, numbers or links.
 - title: use the space well: 45 to 60 characters (never more than 60; a title under 40 characters is too short). Start with the main search phrase, then add specific details such as what happens, the theme, names from owner_note or the caption, or the kind of video. Honest, readable by a human, no keyword stuffing, no clickbait.
 - description: 3-5 short sentences, max 1000 characters. The first sentence contains the main search phrase and says what the video is about. Then say what the viewer sees or learns, using related search phrases naturally. End with a short friendly call to comment or follow. No links, no hashtags, no repeated words.
-- tags: exactly 5 short Persian tags (1-3 words, no commas): the main search phrase first, then related searches, then names of characters, brands or channels that appear in the caption.
+- tags: exactly 5 different short tags written ONLY in Persian letters (1-4 words, no commas, no English letters: write foreign names in Persian letters): the main search phrase; the main phrase plus جدید or another true modifier; a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X); a related search with the context of the video; and one common alternative spelling or joined form that people really type, only if it is real.
 - You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
 - owner_note (optional): extra facts written by the channel owner, for example names of characters in the video. It is the most reliable source; use it for title, description and tags. If it is missing, rely on the caption.
 - An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game, comic or anime character only if you are completely sure; if a character only looks similar to another one, do NOT name it and use a general word instead (for example سوپرقهرمان‌ها, شخصیت‌های کارتونی). Never name real people, and never invent anything that is not in the caption, owner_note or image.
@@ -75,6 +76,46 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 - category: MUST be copied exactly from CATEGORIES.
 - playlist: MUST be copied exactly from PLAYLISTS, or "" if none fits.
 - If a field is listed in already_provided, repeat it unchanged."""
+
+# «عنوان پرو» (/onvan pro on): الگوی کانال‌های پربازدید که از اسکن رنگارنگ درآمد (۷۸ ویدیو):
+# عنوان تا ۱۰۰ کاراکتر از چند عبارت جستجوی کوتاه با جداکننده‌ی مختلف؛ بخش اول تا «؛» همون عبارت دقیق جستجو؛ موضوع خاص ویدیو آخر؛
+# ۵ برچسب شامل املای جایگزین؛ توضیحات با ستون هشتگ. همه‌ی کلمه‌ها باید درباره‌ی خود ویدیو راست باشن.
+SYSTEM_PRO = """You write Aparat (Persian video site) metadata in Persian so the video ranks well in Google and Aparat search. Keyword-rich titles are wanted, but every word must be true for this video.
+Return ONLY a JSON object with keys: title, description, category, tags, playlist.
+- First choose the main search phrase: exactly what a Persian-speaking viewer would type in Google to find this video (2-4 words, in its most common spelling, taken from the caption or owner_note). Never invent facts, numbers or links.
+- title: a keyword title of 95 to 100 characters: as close to 100 as possible and NEVER more than 100 (count carefully). It is NOT a sentence: it is 4 to 6 short search phrases joined by separators. Rules: (1) the first phrase is the main search phrase exactly as people type it; (2) the next phrases are other things people search for the same video: the main phrase or a character/game/series name plus a modifier that is TRUE for this video, such as جدید, کارتون, برنامه کودک, انیمیشن, بازی, آموزش, آپارات (طولانی, دوبله فارسی, کامل, قسمت only if the caption or owner_note supports it); (3) put what is specific to THIS video (what happens, the challenge, the level, the song or episode name) as the LAST phrase, 2-5 words, so no two videos get the same title; (4) join the phrases ONLY with the separators listed in title_separators, copied exactly including their spaces; if two separators are listed use both; never use ؛ unless it is in the list; (5) never end with a separator, no emoji, no question marks, never repeat the same phrase twice.
+- description: max 1200 characters. First line: one short sentence with the main search phrase saying what the video is about. Then 2-3 short sentences about what the viewer sees, using related search phrases. Then a column of 8 to 15 hashtags, one per line, Persian letters only, words joined with underscores, all about this video: the main phrase, the phrase plus جدید, the phrase plus طولانی (only if true), the character/game/series name, کارتون_ and برنامه_کودک_ variants when they fit, and one common alternative spelling. No links, nothing invented.
+- tags: exactly 5 different short tags written ONLY in Persian letters (1-4 words, no commas, no English letters: write foreign names in Persian letters): the main search phrase; the main phrase plus جدید or another true modifier; a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X); a related search with the context of the video; and one common alternative spelling or joined form that people really type (for example ماینکرفت and ماین کرافت). Never invent a spelling nobody uses.
+- You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
+- owner_note (optional): extra facts written by the channel owner, for example names of characters or the game in the video. It is the most reliable source; use it for title, description and tags. If it is missing, rely on the caption.
+- An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game, comic or anime character only if you are completely sure; if a character only looks similar to another one, do NOT name it and use a general word instead (for example سوپرقهرمان‌ها, شخصیت‌های کارتونی). Never name real people, and never invent anything that is not in the caption, owner_note or image.
+- category: MUST be copied exactly from CATEGORIES.
+- playlist: MUST be copied exactly from PLAYLISTS, or "" if none fits.
+- If a field is listed in already_provided, repeat it unchanged."""
+
+SYSTEM_TAGS = """Return ONLY a JSON object {"tags": [...]}. Give exactly need_tags NEW short Persian tags for an Aparat video: Persian letters only (no English letters, write foreign names in Persian letters), 1-4 words, no commas, different from every tag in existing_tags. Use the same pattern as a good tag set: the main search phrase, the phrase plus جدید or another true modifier, a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X), a related search, one common alternative spelling that people really type. Use only facts from caption and owner_note; never invent anything."""
+
+SYSTEM_TITLE_FIX = """Return ONLY a JSON object {"title": "..."}. You get a Persian keyword title for an Aparat video (current_title), the facts about the video (caption, owner_note), the allowed separators (title_separators) and the titles already used (used_titles). Rewrite the title so that: it is 95 to 100 characters long (NEVER more than 100, count carefully); it is not identical to any title in used_titles; it keeps the first phrase and the video-specific last phrase of current_title; it only adds phrases that are true for this video (the main phrase or the name plus a modifier like جدید, کارتون, برنامه کودک, بازی, آپارات; طولانی only if the caption says so); it is joined only with the separators in title_separators (copied exactly with their spaces); no phrase repeated twice, no emoji, never ends with a separator."""
+
+# جداکننده‌های عنوان با وزن نزدیک به فراوانی‌شون توی اسکن رنگارنگ (،  ,  -  بیشتر؛ ؛ فقط توی چند سری، پس اینجا نیست).
+# هر ویدیو ۱ یا ۲ تا از این‌ها رو تصادفی می‌گیره تا عنوان‌ها شبیه هم نشن.
+SEP_POOL = [(" ، ", 6), ("،", 3), (" , ", 5), (",", 3), (" - ", 5), ("-", 4), ("/", 2), (" : ", 1), ("::", 1)]
+USED_TITLES = set()  # عنوان‌های همین ران؛ برای جلوگیری از عنوان تکراری توی یک دسته
+
+
+def pick_separators():
+    pool = SEP_POOL[:]
+    out = []
+    for _ in range(random.choice((1, 2, 2))):
+        sep = random.choices([p[0] for p in pool], weights=[p[1] for p in pool])[0]
+        out.append(sep)
+        pool = [p for p in pool if p[0].strip() != sep.strip()]
+    return out
+
+
+def persian_tag(t):
+    t = re.sub(r"\s+", " ", str(t or "").replace("#", " ").replace("،", " ").replace(",", " ")).strip()
+    return t if t and not re.search(r"[A-Za-z]", t) else ""
 
 # ---------------- helpers ----------------
 def notify(text):
@@ -349,13 +390,25 @@ def gemini(model, system, user, image=None):
 
 # وقتی /tozih off است: کلید description و بند مربوطش از پرامپت حذف می‌شه تا جمینای فقط عنوان، دسته، برچسب و لیست پخش بسازه
 SYSTEM_NODESC = re.sub(r"\n- description:[^\n]*", "", SYSTEM.replace("title, description, category, tags, playlist", "title, category, tags, playlist"))
+SYSTEM_PRO_NODESC = re.sub(r"\n- description:[^\n]*", "", SYSTEM_PRO.replace("title, description, category, tags, playlist", "title, category, tags, playlist"))
+
+
+def fit_title(t, n=100):
+    """عنوان پرو باید حداکثر ۱۰۰ کاراکتر باشه؛ اگه بلندتر شد سر آخرین جداکننده‌ی معقول بریده می‌شه (نه وسط کلمه)."""
+    t = re.sub(r"\s+", " ", str(t or "")).strip()
+    if len(t) <= n:
+        return t
+    cut = t[:n]
+    i = max(cut.rfind(c) for c in "،,-/؛: ")
+    return (cut[:i] if i >= 60 else cut).rstrip(" ،,-/؛:")
 
 
 def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
     missing = (not f.get("title")) or (not f.get("category")) or len(f["tags"]) < MIN_TAGS
+    short_tags = len(f["tags"]) < MAX_TAGS  # همیشه ۵ برچسب
     out = dict(f)
     out["playlist"] = ""
-    if not (missing or open_lists):
+    if not (missing or short_tags or open_lists):
         return out
     if not GEMINI_KEY:
         if missing:
@@ -368,16 +421,46 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
                "CATEGORIES": cats, "PLAYLISTS": list(open_lists)}
     if cover_caption:  # اختیاری: توضیح صاحب کانال روی کاور (اسم شخصیت‌ها و ...)
         payload["owner_note"] = cover_caption
-    ai = gemini(MODEL, SYSTEM if DESC_AI else SYSTEM_NODESC, json.dumps(payload, ensure_ascii=False), image=cover_path)
+    seps = pick_separators() if ONVAN_PRO else []
+    if ONVAN_PRO:
+        payload["title_separators"] = seps
+    sysmsg = (SYSTEM_PRO if DESC_AI else SYSTEM_PRO_NODESC) if ONVAN_PRO else (SYSTEM if DESC_AI else SYSTEM_NODESC)
+    ai = gemini(MODEL, sysmsg, json.dumps(payload, ensure_ascii=False), image=cover_path)
     for k in (("title", "description") if DESC_AI else ("title",)):
         if not out.get(k):
             out[k] = str(ai.get(k, "") or "").strip()
+    if ONVAN_PRO and not f.get("title"):
+        out["title"] = fit_title(out["title"])
+        # عنوان پرو باید نزدیک ۱۰۰ باشه و توی همین ران تکراری نباشه؛ حداکثر دو بار از جمینای می‌خوایم بازنویسی کنه
+        for _ in range(2):
+            if len(out["title"]) >= 90 and out["title"] not in USED_TITLES:
+                break
+            try:
+                fx = gemini(MODEL, SYSTEM_TITLE_FIX, json.dumps({"current_title": out["title"], "caption": caption, "owner_note": cover_caption,
+                                                                 "title_separators": seps, "used_titles": sorted(USED_TITLES)[-20:]}, ensure_ascii=False))
+                t2 = fit_title(str(fx.get("title", "") or ""))
+            except Exception as e:
+                print("title fix failed", str(e)[:80])
+                break
+            if t2 and t2 not in USED_TITLES and len(t2) > len(out["title"]) - (0 if out["title"] not in USED_TITLES else 99):
+                out["title"] = t2
+        USED_TITLES.add(out["title"])
     out["category"] = closest(out.get("category") or str(ai.get("category", "") or ""), cats) or out.get("category", "")
     tags = list(out["tags"])
     for t in (ai.get("tags") or []):
-        t = str(t).replace("،", " ").replace(",", " ").strip()
+        t = persian_tag(t)  # فقط فارسی؛ برچسب با حرف انگلیسی کنار گذاشته می‌شه
         if t and t not in tags and len(tags) < MAX_TAGS:
             tags.append(t)
+    if len(tags) < MAX_TAGS:  # کمتر از ۵ شد: یک بار فقط برای برچسب‌های کم‌مونده می‌پرسیم
+        try:
+            more = gemini(MODEL, SYSTEM_TAGS, json.dumps({"need_tags": MAX_TAGS - len(tags), "existing_tags": tags, "caption": caption,
+                                                          "owner_note": cover_caption}, ensure_ascii=False), image=cover_path)
+            for t in (more.get("tags") or []):
+                t = persian_tag(t)
+                if t and t not in tags and len(tags) < MAX_TAGS:
+                    tags.append(t)
+        except Exception as e:
+            print("tags top-up failed", str(e)[:80])
     out["tags"] = tags
     pl = ai.get("playlist") or ""
     out["playlist"] = closest(str(pl), list(open_lists)) if open_lists else ""
