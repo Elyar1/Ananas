@@ -14,6 +14,8 @@ on:
         default: ""
       sched_step:
         default: ""
+      desc:
+        default: "1"
 permissions:
   contents: read
 concurrency:
@@ -37,6 +39,7 @@ jobs:
           ALL_SECRETS: ${{ toJSON(secrets) }}
           SCHED_START: ${{ inputs.sched_start }}
           SCHED_STEP: ${{ inputs.sched_step }}
+          DESC_AI: ${{ inputs.desc }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
