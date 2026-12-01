@@ -302,7 +302,8 @@ def scan(browser, ctx):
 
 
 # ---------------- حالت run و send: لایک، پین، پیشنهاد پاسخ و ارسال بعد از تأیید ----------------
-MODEL = os.environ.get("MODEL") or "gemini-2.5-flash"
+MODEL = os.environ.get("MODEL") or "gemini-3.1-flash-lite"
+MODEL2 = os.environ.get("MODEL2") or ""  # جایگزین: اگه MODEL پیدا نشد (۴۰۴) یا سقف روزانه‌اش پر بود (۴۲۹)
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 MSG_ID = (os.environ.get("MSG_ID") or "").strip()
 MAX_ITEMS = 10    # حداکثر کامنت برای پیشنهاد پاسخ در هر اجرا؛ بقیه اجرای بعدی
@@ -321,10 +322,14 @@ def short(t, n):
     return t if len(t) <= n else t[: n - 1] + "…"
 
 
-def gemini_json(system, user):
+class ModelUnavailable(Exception):
+    pass
+
+
+def gemini_json(system, user, model):
     import time
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
-    if MODEL.startswith("gemma"):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    if model.startswith("gemma"):
         body = {"contents": [{"role": "user", "parts": [{"text": system + "\n\n" + user}]}]}
     else:
         body = {"systemInstruction": {"parts": [{"text": system}]},
@@ -342,8 +347,8 @@ def gemini_json(system, user):
         break
     if r is None:
         raise RuntimeError("به سرور Gemini وصل نشد")
-    if r.status_code == 429:
-        raise RuntimeError("سقف رایگان این مدل پر شده؛ با /models مدل دیگه‌ای انتخاب کن")
+    if r.status_code in (404, 429):
+        raise ModelUnavailable(f"{model}: HTTP {r.status_code}")
     r.raise_for_status()
     parts = r.json()["candidates"][0]["content"]["parts"]
     t = "".join(p.get("text", "") for p in parts).strip()
@@ -498,9 +503,24 @@ GEM_SYSTEM = """تو دستیار صاحب یک کانال ویدیویی فار
 خروجی فقط JSON: {"best": عدد یا null, "items": [{"i": شماره, "reply": "متن جواب یا خالی"}]}"""
 
 
+USED = {"model": ""}
+
+
 def ask_gemini(items):
     lines = [f"{k}) {inf['author']}: {short(inf['body'], 300)}" for k, inf in enumerate(items)]
-    res = gemini_json(GEM_SYSTEM, "کامنت‌ها:\n" + "\n".join(lines))
+    res, last = None, None
+    for m in dict.fromkeys([MODEL, MODEL2]):
+        if not m:
+            continue
+        try:
+            res = gemini_json(GEM_SYSTEM, "کامنت‌ها:\n" + "\n".join(lines), m)
+            USED["model"] = m
+            break
+        except ModelUnavailable as e:
+            last = e
+            notify(f"ℹ️ مدل {m} در دسترس نبود یا سقفش پر بود؛ مدل بعدی.")
+    if res is None:
+        raise last or RuntimeError("مدلی برای کامنت‌ها تنظیم نشده")
     replies = {}
     for it in res.get("items") or []:
         try:
@@ -544,7 +564,7 @@ def run_mode(browser, ctx):
         notify("ℹ️ پاسخ پیشنهادی‌ای نبود (همه رد شدن یا Gemini خطا داد).")
         return
     while True:
-        lines = [f"💬 پیشنهاد پاسخ به {len(pairs)} کامنت (کانال {CHANNEL})",
+        lines = [f"💬 پیشنهاد پاسخ به {len(pairs)} کامنت (کانال {CHANNEL}، مدل {USED['model']})",
                  "«ارسال همه» همه‌ی این پاسخ‌ها رو یک‌جا می‌فرسته؛ «لغو» هیچ‌چیز ثبت نمی‌کنه." +
                  (f" ({skipped} کامنت بی‌پاسخ پیشنهادی موند: اسپم یا نامفهوم)" if skipped else ""), ""]
         for n, (inf, rep) in enumerate(pairs, 1):
