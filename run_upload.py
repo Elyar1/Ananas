@@ -25,6 +25,7 @@ GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 MODEL = os.environ.get("MODEL") or "gemini-3.5-flash-lite"
 SCHED_START = os.environ.get("SCHED_START", "").strip()
 SCHED_STEP = int(os.environ.get("SCHED_STEP") or 0)
+DESC_AI = (os.environ.get("DESC_AI") or "1").strip() != "0"  # /tozih off: جمینای توضیحات نمی‌نویسه
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
 MIN_TAGS, MAX_TAGS = 3, 5
 PL_MAX, PL_WARN = 100, 90
@@ -346,6 +347,10 @@ def gemini(model, system, user, image=None):
             time.sleep(2)
     raise RuntimeError("جمینای سه بار خروجی نامعتبر داد؛ همین ویدیو رو دوباره بفرست یا با /models مدل دیگه‌ای انتخاب کن")
 
+# وقتی /tozih off است: کلید description و بند مربوطش از پرامپت حذف می‌شه تا جمینای فقط عنوان، دسته، برچسب و لیست پخش بسازه
+SYSTEM_NODESC = re.sub(r"\n- description:[^\n]*", "", SYSTEM.replace("title, description, category, tags, playlist", "title, category, tags, playlist"))
+
+
 def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
     missing = (not f.get("title")) or (not f.get("category")) or len(f["tags"]) < MIN_TAGS
     out = dict(f)
@@ -356,15 +361,15 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
         if missing:
             raise RuntimeError("فیلدها کامل نیست و GEMINI_API_KEY توی گیت‌هاب تنظیم نشده")
         return out
-    given = {k: f[k] for k in ("title", "description", "category") if f.get(k)}
+    given = {k: f[k] for k in (("title", "description", "category") if DESC_AI else ("title", "category")) if f.get(k)}
     if f["tags"]:
         given["tags"] = f["tags"]
     payload = {"caption": caption, "already_provided": given,
                "CATEGORIES": cats, "PLAYLISTS": list(open_lists)}
     if cover_caption:  # اختیاری: توضیح صاحب کانال روی کاور (اسم شخصیت‌ها و ...)
         payload["owner_note"] = cover_caption
-    ai = gemini(MODEL, SYSTEM, json.dumps(payload, ensure_ascii=False), image=cover_path)
-    for k in ("title", "description"):
+    ai = gemini(MODEL, SYSTEM if DESC_AI else SYSTEM_NODESC, json.dumps(payload, ensure_ascii=False), image=cover_path)
+    for k in (("title", "description") if DESC_AI else ("title",)):
         if not out.get(k):
             out[k] = str(ai.get(k, "") or "").strip()
     out["category"] = closest(out.get("category") or str(ai.get("category", "") or ""), cats) or out.get("category", "")
@@ -727,7 +732,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         cats = STATE["cats"] or FALLBACK_CATS
 
         stage = "metadata"
-        S.set(idx, "ساخت عنوان و توضیحات", 0.2)
+        S.set(idx, "ساخت عنوان و توضیحات" if DESC_AI else "ساخت عنوان و برچسب", 0.2)
         fin = build_fields(f, caption, cats, open_lists, cover_path, meta.get("cover_caption", ""))
 
         stage = "fill form"
