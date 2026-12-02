@@ -82,6 +82,7 @@ def parse_card(c):
     mv = re.search(r"(\d[\d,\.٬]*(?:\s*(?:هزار|میلیون|میلیارد))?)\s*بازدید", t)
     ma = re.search(r"(\d+\s*(?:ثانیه|دقیقه|ساعت|روز|هفته|ماه|سال)\s*پیش)", t)
     lines = [l.strip() for l in (c.get("text") or "").split("\n") if l.strip()]
+    lines = [l for l in lines if not re.fullmatch(r"[\d:]+", l.translate(FA)) and "بازدید" not in l]  # مدت ویدیو و خط بازدید جزو عنوان نیست
     return {"id": c["id"], "title": " ".join(lines[:2])[:80], "views": to_int(mv.group(1)) if mv else None, "age": ma.group(1) if ma else ""}
 
 
