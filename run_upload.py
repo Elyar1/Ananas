@@ -67,10 +67,11 @@ LINK_RE = re.compile(r"(?:https?://)?(?:www\.)?aparat\.com/v/([A-Za-z0-9_-]+)")
 SYSTEM = """You write Aparat (Persian video site) metadata in natural Persian so the video ranks well in Google and Aparat search.
 Return ONLY a JSON object with keys: title, description, category, tags, playlist.
 - First choose the main search phrase: what a Persian-speaking viewer would type in Google to find this video (2-4 words, taken from the caption). Never invent facts, numbers or links.
-- title: use the space well: 45 to 60 characters (never more than 60; a title under 40 characters is too short). Start with the main search phrase, then add specific details such as what happens, the theme, names from owner_note or the caption, or the kind of video. Honest, readable by a human, no keyword stuffing, no clickbait.
+- title: use the space well: 45 to 60 characters (never more than 60; a title under 40 characters is too short). Start with the main search phrase, then add specific details such as what happens, the theme, names from owner_note or the caption, or the kind of video. Honest, readable by a human, no keyword stuffing, no clickbait. Persian letters only: no English letters anywhere in the title (write foreign names in Persian letters).
 - description: 3-5 short sentences, max 1000 characters. The first sentence contains the main search phrase and says what the video is about. Then say what the viewer sees or learns, using related search phrases naturally. End with a short friendly call to comment or follow. No links, no hashtags, no repeated words.
 - tags: exactly 5 different short tags written ONLY in Persian letters (1-4 words, no commas, no English letters: write foreign names in Persian letters): the main search phrase; the main phrase plus جدید or another true modifier; a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X); a related search with the context of the video; and one common alternative spelling or joined form that people really type, only if it is real.
 - You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
+- known_names (optional): exact Persian spellings of names that appear in the caption or owner_note; whenever such a name is needed, write it exactly like this, in Persian letters.
 - owner_note (optional): extra facts written by the channel owner, for example names of characters in the video. It is the most reliable source; use it for title, description and tags. If it is missing, rely on the caption.
 - An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game, comic or anime character only if you are completely sure; if a character only looks similar to another one, do NOT name it and use a general word instead (for example سوپرقهرمان‌ها, شخصیت‌های کارتونی). Never name real people, and never invent anything that is not in the caption, owner_note or image.
 - Write correct Persian word order; a title that is a question ends with ؟.
@@ -84,10 +85,11 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 SYSTEM_PRO = """You write Aparat (Persian video site) metadata in Persian so the video ranks well in Google and Aparat search. Keyword-rich titles are wanted, but every word must be true for this video.
 Return ONLY a JSON object with keys: title, description, category, tags, playlist.
 - First choose the main search phrase: exactly what a Persian-speaking viewer would type in Google to find this video (2-4 words, in its most common spelling, taken from the caption or owner_note). Never invent facts, numbers or links.
-- title: a keyword title of 95 to 100 characters: as close to 100 as possible and NEVER more than 100 (count carefully). It is NOT a sentence: it is 4 to 6 short search phrases joined by separators. Rules: (1) the first phrase is the main search phrase exactly as people type it; (2) the next phrases are other things people search for the same video: the main phrase or a character/game/series name plus a modifier that is TRUE for this video, such as جدید, کارتون, برنامه کودک, انیمیشن, بازی, آموزش, آپارات (طولانی, دوبله فارسی, کامل, قسمت only if the caption or owner_note supports it); (3) put what is specific to THIS video (what happens, the challenge, the level, the song or episode name) as the LAST phrase, 2-5 words, so no two videos get the same title; (4) join the phrases ONLY with the separators listed in title_separators, copied exactly including their spaces; if two separators are listed use both; never use ؛ unless it is in the list; (5) never end with a separator, no emoji, no question marks, never repeat the same phrase twice; no filler adjectives that nobody searches for (با کیفیت, جذاب, عالی, فوق‌العاده, بهترین, زیبا).
+- title: a keyword title of 95 to 100 characters: as close to 100 as possible and NEVER more than 100 (count carefully). It is NOT a sentence: it is 4 to 6 short search phrases joined by separators. Rules: (1) the first phrase is the main search phrase exactly as people type it: the series, game or character name (at most one extra word), in Persian letters; (2) the next phrases are other things people search for the same video: the main phrase or a character/game/series name plus a modifier that is TRUE for this video, such as جدید, کارتون, برنامه کودک, انیمیشن, بازی, آموزش, آپارات (طولانی, دوبله فارسی, کامل, قسمت only if the caption or owner_note supports it); (3) put what is specific to THIS video (what happens, the challenge, the level, the song or episode name) as the LAST phrase, 2-5 words, so no two videos get the same title; (4) join the phrases ONLY with the separators listed in title_separators, copied exactly including their spaces; if two separators are listed use both; never use ؛ unless it is in the list; (5) never end with a separator, no emoji, no question marks, never repeat the same phrase twice; no filler adjectives that nobody searches for (با کیفیت, جذاب, عالی, فوق‌العاده, بهترین, زیبا); (6) PERSIAN LETTERS ONLY: no English letters anywhere in the title, even if the caption or chapter title is English: translate it or write foreign names in Persian letters (use known_names).
 - description: max 1200 characters. First line: one short sentence with the main search phrase saying what the video is about. Then 2-3 short sentences about what the viewer sees, using related search phrases. Then a column of 8 to 15 hashtags, one per line, Persian letters only, words joined with underscores, all about this video: the main phrase, the phrase plus جدید, the phrase plus طولانی (only if true), the character/game/series name, کارتون_ and برنامه_کودک_ variants when they fit, and one common alternative spelling. No links, nothing invented.
 - tags: exactly 5 different short tags written ONLY in Persian letters (1-4 words, no commas, no English letters: write foreign names in Persian letters): the main search phrase; the main phrase plus جدید or another true modifier; a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X); a related search with the context of the video; and one common alternative spelling or joined form that people really type (for example ماینکرفت and ماین کرافت). Never invent a spelling nobody uses.
 - You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
+- known_names (optional): exact Persian spellings of names that appear in the caption or owner_note; whenever such a name is needed, write it exactly like this, in Persian letters.
 - owner_note (optional): extra facts written by the channel owner, for example names of characters or the game in the video. It is the most reliable source; use it for title, description and tags. If it is missing, rely on the caption.
 - An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game, comic or anime character only if you are completely sure; if a character only looks similar to another one, do NOT name it and use a general word instead (for example سوپرقهرمان‌ها, شخصیت‌های کارتونی). Never name real people, and never invent anything that is not in the caption, owner_note or image.
 - category: MUST be copied exactly from CATEGORIES.
@@ -96,7 +98,9 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 
 SYSTEM_TAGS = """Return ONLY a JSON object {"tags": [...]}. Give exactly need_tags NEW short Persian tags for an Aparat video: Persian letters only (no English letters, write foreign names in Persian letters), 1-4 words, no commas, different from every tag in existing_tags. Use the same pattern as a good tag set: the main search phrase, the phrase plus جدید or another true modifier, a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X), a related search, one common alternative spelling that people really type. Use only facts from caption and owner_note; never invent anything."""
 
-SYSTEM_TITLE_FIX = """Return ONLY a JSON object {"title": "..."}. You get a Persian keyword title for an Aparat video (current_title), the facts about the video (caption, owner_note), the allowed separators (title_separators) and the titles already used (used_titles). Rewrite the title so that: it is 95 to 100 characters long (NEVER more than 100, count carefully); it is not identical to any title in used_titles; it keeps the first phrase and the video-specific last phrase of current_title; it only adds phrases that are true for this video (the main phrase or the name plus a modifier like جدید, کارتون, برنامه کودک, بازی, آپارات; طولانی only if the caption says so); it is joined only with the separators in title_separators (copied exactly with their spaces); no phrase repeated twice, no emoji, no filler adjectives nobody searches for (با کیفیت, جذاب, عالی, فوق‌العاده, بهترین), never ends with a separator."""
+SYSTEM_TITLE_FA = """Return ONLY a JSON object {"title": "..."}. The Persian video title current_title contains English letters. Rewrite it with Persian letters ONLY: translate English words into Persian and write foreign names in Persian letters (use the exact spellings in known_names when they apply). Keep the same structure, the same order of phrases, the same separators and about the same length (never more than 100 characters), and do not add facts that are not in caption or owner_note."""
+
+SYSTEM_TITLE_FIX = """Return ONLY a JSON object {"title": "..."}. You get a Persian keyword title for an Aparat video (current_title), the facts about the video (caption, owner_note), the allowed separators (title_separators) and the titles already used (used_titles). Rewrite the title so that: it is 95 to 100 characters long (NEVER more than 100, count carefully); it is not identical to any title in used_titles; it keeps the first phrase and the video-specific last phrase of current_title; it only adds phrases that are true for this video (the main phrase or the name plus a modifier like جدید, کارتون, برنامه کودک, بازی, آپارات; طولانی only if the caption says so); it is joined only with the separators in title_separators (copied exactly with their spaces); no phrase repeated twice, no emoji, no filler adjectives nobody searches for (با کیفیت, جذاب, عالی, فوق‌العاده, بهترین), never ends with a separator, Persian letters only (no English letters; use known_names)."""
 
 # جداکننده‌های عنوان با وزن نزدیک به فراوانی‌شون توی اسکن رنگارنگ (،  ,  -  بیشتر؛ ؛ فقط توی چند سری، پس اینجا نیست).
 # هر ویدیو ۱ یا ۲ تا از این‌ها رو تصادفی می‌گیره تا عنوان‌ها شبیه هم نشن.
@@ -128,6 +132,49 @@ def pad_title(t, tags, seps, n=100, goal=96):
         if len(cand) <= n:
             t = cand
     return t
+
+
+# املای فارسیِ اسم‌های معروف (از اسکن رنگارنگ و عنوان‌های خود کانال)؛ اگه اسم توی کپشن یا owner_note باشه همین املا به جمینای داده می‌شه
+NAME_HINTS = {
+    "vlad and niki": "ولاد و نیکی", "vlad niki": "ولاد و نیکی", "vlad & niki": "ولاد و نیکی",
+    "diana and roma": "دیانا و روما", "kids diana show": "دیانا و روما", "like nastya": "ناستیا",
+    "spongebob": "باب اسفنجی", "sponge bob": "باب اسفنجی", "patrick": "پاتریک",
+    "spider man": "اسپایدرمن", "spiderman": "اسپایدرمن", "cocomelon": "کوکوملون",
+    "minecraft": "ماینکرفت", "sprunki": "اسپرانکی", "roblox": "روبلاکس", "backrooms": "بک رومز",
+}
+
+
+def names_for(text):
+    t = re.sub(r"[_\-]+", " ", str(text or "").lower())
+    return {k: v for k, v in NAME_HINTS.items() if k in t}
+
+
+def strip_latin(t):
+    """آخرین چاره: کلمه‌های لاتین از عنوان حذف می‌شن و جداکننده‌های تکراری مرتب."""
+    t = re.sub(r"[A-Za-z][A-Za-z0-9'’!?.:&\-]*", " ", str(t or ""))
+    t = re.sub(r"\s+", " ", t)
+    t = re.sub(r"(\s*[،,/:\-]+\s*)(?:[،,/:\-]+\s*)+", r"\1", t)
+    return t.strip(" ،,/:-")
+
+
+def ensure_alt_spelling(tags):
+    """برچسب جایگزین: شکل چسبیده‌ی اسم اصلی (ماین کرافت ← ماینکرافت)؛ اگه جمینای نذاشته باشه جای آخرین برچسب میاد."""
+    if len(tags) < 2:
+        return tags
+    main = tags[0]
+    w = main.split()
+    if not (len(w) == 2 or (len(w) == 3 and w[1] == "و")):
+        return tags
+    joined = "".join(w)
+    norm = lambda x: x.replace(" ", "").replace("\u200c", "")
+    if len(joined) < 6 or any(norm(t) == norm(main) and t != main for t in tags[1:]):
+        return tags
+    out = list(tags)
+    if len(out) >= MAX_TAGS:
+        out[-1] = joined
+    else:
+        out.append(joined)
+    return out
 
 
 def persian_tag(t):
@@ -322,14 +369,14 @@ def parse_caption(text):
 
 # ---------------- فصل‌ها: تشخیص از کپشن کاور و برش با ffmpeg ----------------
 # توضیحات یوتیوب رو توی کپشن کاور می‌ذاری؛ خط‌هایی که با زمان شروع می‌شن (00:00 عنوان) فصل حساب می‌شن و ویدیو به همون بخش‌ها بریده می‌شه.
-FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+FA2EN = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")  # فارسی به انگلیسی؛ جدا از FA_DIGITS (انگلیسی به فارسی) که fa() ازش استفاده می‌کنه
 CH_RE = re.compile(r"^\s*[-•▪\u2022]?\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b\s*[-–—:|.)]*\s*(.*\S)\s*$")
 MIN_PART = 45  # ثانیه؛ بخش کوتاه‌تر به بخش قبلی می‌چسبه
 
 
 def parse_chapters(text):
     seen, out = set(), []
-    for line in str(text or "").translate(FA_DIGITS).splitlines():
+    for line in str(text or "").translate(FA2EN).splitlines():
         m = CH_RE.match(line)
         if not m:
             continue
@@ -345,7 +392,7 @@ def parse_chapters(text):
 
 
 def notes_without_chapters(text, limit=700):
-    keep = [l.strip() for l in str(text or "").translate(FA_DIGITS).splitlines() if l.strip() and not CH_RE.match(l)]
+    keep = [l.strip() for l in str(text or "").translate(FA2EN).splitlines() if l.strip() and not CH_RE.match(l)]
     return "\n".join(keep)[:limit]
 
 
@@ -526,6 +573,9 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
                "CATEGORIES": cats, "PLAYLISTS": list(open_lists)}
     if cover_caption:  # اختیاری: توضیح صاحب کانال روی کاور (اسم شخصیت‌ها و ...)
         payload["owner_note"] = cover_caption
+    known = names_for(f"{caption} {cover_caption}")
+    if known:
+        payload["known_names"] = known
     seps = pick_separators() if ONVAN_PRO else []
     if ONVAN_PRO:
         payload["title_separators"] = seps
@@ -534,6 +584,18 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
     for k in (("title", "description") if DESC_AI else ("title",)):
         if not out.get(k):
             out[k] = str(ai.get(k, "") or "").strip()
+    if not f.get("title") and re.search(r"[A-Za-z]", out["title"]):
+        # عنوان باید فقط حرف فارسی داشته باشه؛ یک بار از جمینای می‌خوایم فارسی‌ش کنه، وگرنه کلمه‌های لاتین حذف می‌شن
+        try:
+            fx = gemini(MODEL, SYSTEM_TITLE_FA, json.dumps({"current_title": out["title"], "caption": caption, "owner_note": cover_caption,
+                                                            "known_names": known, "title_separators": seps}, ensure_ascii=False))
+            t2 = str(fx.get("title", "") or "").strip()
+            if t2 and not re.search(r"[A-Za-z]", t2):
+                out["title"] = t2
+        except Exception as e:
+            print("title persian fix failed", str(e)[:80])
+        if re.search(r"[A-Za-z]", out["title"]):
+            out["title"] = strip_latin(out["title"])
     if ONVAN_PRO and not f.get("title"):
         out["title"] = fit_title(out["title"])
         # عنوان پرو باید نزدیک ۱۰۰ باشه و توی همین ران تکراری نباشه؛ حداکثر دو بار از جمینای می‌خوایم بازنویسی کنه
@@ -542,7 +604,7 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
                 break
             try:
                 fx = gemini(MODEL, SYSTEM_TITLE_FIX, json.dumps({"current_title": out["title"], "caption": caption, "owner_note": cover_caption,
-                                                                 "title_separators": seps, "used_titles": sorted(USED_TITLES)[-20:]}, ensure_ascii=False))
+                                                                 "title_separators": seps, "used_titles": sorted(USED_TITLES)[-20:], "known_names": known}, ensure_ascii=False))
                 t2 = fit_title(str(fx.get("title", "") or ""))
             except Exception as e:
                 print("title fix failed", str(e)[:80])
@@ -558,14 +620,15 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
     if len(tags) < MAX_TAGS:  # کمتر از ۵ شد: یک بار فقط برای برچسب‌های کم‌مونده می‌پرسیم
         try:
             more = gemini(MODEL, SYSTEM_TAGS, json.dumps({"need_tags": MAX_TAGS - len(tags), "existing_tags": tags, "caption": caption,
-                                                          "owner_note": cover_caption}, ensure_ascii=False), image=cover_path)
+                                                          "owner_note": cover_caption, "known_names": known}, ensure_ascii=False), image=cover_path)
             for t in (more.get("tags") or []):
                 t = persian_tag(t)
                 if t and t not in tags and len(tags) < MAX_TAGS:
                     tags.append(t)
         except Exception as e:
             print("tags top-up failed", str(e)[:80])
-    out["tags"] = tags
+    out["tags"] = ensure_alt_spelling(tags)
+    tags = out["tags"]
     if ONVAN_PRO and not f.get("title"):
         out["title"] = pad_title(out["title"], tags, seps)
         USED_TITLES.add(out["title"])
@@ -1117,7 +1180,8 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                         part_cover, own_cover = pc, True
                 fp = dict(f)
                 fp["title"], fp["description"] = "", ""  # عنوان و توضیحات هر بخش از اسم فصل ساخته می‌شه
-                note = (base_note + f"\nThis video is part {k} of {n_parts} of a longer video. Its own chapter title is: {c['title']}").strip()
+                note = (base_note + f"\nOriginal video caption (series name and hashtags): {caption[:300]}"
+                        + f"\nThis video is part {k} of {n_parts} of a longer video. Its own chapter title is: {c['title']}").strip()
                 ok = upload_video(ctx, part_path, fp, c["title"], part_cover, note, os.path.getsize(part_path), part=(k, n_parts))
                 ok_n += 1 if ok else 0
             except Exception as e:
