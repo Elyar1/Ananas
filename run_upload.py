@@ -83,7 +83,7 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 SYSTEM_PRO = """You write Aparat (Persian video site) metadata in Persian so the video ranks well in Google and Aparat search. Keyword-rich titles are wanted, but every word must be true for this video.
 Return ONLY a JSON object with keys: title, description, category, tags, playlist.
 - First choose the main search phrase: exactly what a Persian-speaking viewer would type in Google to find this video (2-4 words, in its most common spelling, taken from the caption or owner_note). Never invent facts, numbers or links.
-- title: a keyword title of 95 to 100 characters: as close to 100 as possible and NEVER more than 100 (count carefully). It is NOT a sentence: it is 4 to 6 short search phrases joined by separators. Rules: (1) the first phrase is the main search phrase exactly as people type it; (2) the next phrases are other things people search for the same video: the main phrase or a character/game/series name plus a modifier that is TRUE for this video, such as جدید, کارتون, برنامه کودک, انیمیشن, بازی, آموزش, آپارات (طولانی, دوبله فارسی, کامل, قسمت only if the caption or owner_note supports it); (3) put what is specific to THIS video (what happens, the challenge, the level, the song or episode name) as the LAST phrase, 2-5 words, so no two videos get the same title; (4) join the phrases ONLY with the separators listed in title_separators, copied exactly including their spaces; if two separators are listed use both; never use ؛ unless it is in the list; (5) never end with a separator, no emoji, no question marks, never repeat the same phrase twice.
+- title: a keyword title of 95 to 100 characters: as close to 100 as possible and NEVER more than 100 (count carefully). It is NOT a sentence: it is 4 to 6 short search phrases joined by separators. Rules: (1) the first phrase is the main search phrase exactly as people type it; (2) the next phrases are other things people search for the same video: the main phrase or a character/game/series name plus a modifier that is TRUE for this video, such as جدید, کارتون, برنامه کودک, انیمیشن, بازی, آموزش, آپارات (طولانی, دوبله فارسی, کامل, قسمت only if the caption or owner_note supports it); (3) put what is specific to THIS video (what happens, the challenge, the level, the song or episode name) as the LAST phrase, 2-5 words, so no two videos get the same title; (4) join the phrases ONLY with the separators listed in title_separators, copied exactly including their spaces; if two separators are listed use both; never use ؛ unless it is in the list; (5) never end with a separator, no emoji, no question marks, never repeat the same phrase twice; no filler adjectives that nobody searches for (با کیفیت, جذاب, عالی, فوق‌العاده, بهترین, زیبا).
 - description: max 1200 characters. First line: one short sentence with the main search phrase saying what the video is about. Then 2-3 short sentences about what the viewer sees, using related search phrases. Then a column of 8 to 15 hashtags, one per line, Persian letters only, words joined with underscores, all about this video: the main phrase, the phrase plus جدید, the phrase plus طولانی (only if true), the character/game/series name, کارتون_ and برنامه_کودک_ variants when they fit, and one common alternative spelling. No links, nothing invented.
 - tags: exactly 5 different short tags written ONLY in Persian letters (1-4 words, no commas, no English letters: write foreign names in Persian letters): the main search phrase; the main phrase plus جدید or another true modifier; a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X); a related search with the context of the video; and one common alternative spelling or joined form that people really type (for example ماینکرفت and ماین کرافت). Never invent a spelling nobody uses.
 - You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
@@ -95,7 +95,7 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 
 SYSTEM_TAGS = """Return ONLY a JSON object {"tags": [...]}. Give exactly need_tags NEW short Persian tags for an Aparat video: Persian letters only (no English letters, write foreign names in Persian letters), 1-4 words, no commas, different from every tag in existing_tags. Use the same pattern as a good tag set: the main search phrase, the phrase plus جدید or another true modifier, a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X), a related search, one common alternative spelling that people really type. Use only facts from caption and owner_note; never invent anything."""
 
-SYSTEM_TITLE_FIX = """Return ONLY a JSON object {"title": "..."}. You get a Persian keyword title for an Aparat video (current_title), the facts about the video (caption, owner_note), the allowed separators (title_separators) and the titles already used (used_titles). Rewrite the title so that: it is 95 to 100 characters long (NEVER more than 100, count carefully); it is not identical to any title in used_titles; it keeps the first phrase and the video-specific last phrase of current_title; it only adds phrases that are true for this video (the main phrase or the name plus a modifier like جدید, کارتون, برنامه کودک, بازی, آپارات; طولانی only if the caption says so); it is joined only with the separators in title_separators (copied exactly with their spaces); no phrase repeated twice, no emoji, never ends with a separator."""
+SYSTEM_TITLE_FIX = """Return ONLY a JSON object {"title": "..."}. You get a Persian keyword title for an Aparat video (current_title), the facts about the video (caption, owner_note), the allowed separators (title_separators) and the titles already used (used_titles). Rewrite the title so that: it is 95 to 100 characters long (NEVER more than 100, count carefully); it is not identical to any title in used_titles; it keeps the first phrase and the video-specific last phrase of current_title; it only adds phrases that are true for this video (the main phrase or the name plus a modifier like جدید, کارتون, برنامه کودک, بازی, آپارات; طولانی only if the caption says so); it is joined only with the separators in title_separators (copied exactly with their spaces); no phrase repeated twice, no emoji, no filler adjectives nobody searches for (با کیفیت, جذاب, عالی, فوق‌العاده, بهترین), never ends with a separator."""
 
 # جداکننده‌های عنوان با وزن نزدیک به فراوانی‌شون توی اسکن رنگارنگ (،  ,  -  بیشتر؛ ؛ فقط توی چند سری، پس اینجا نیست).
 # هر ویدیو ۱ یا ۲ تا از این‌ها رو تصادفی می‌گیره تا عنوان‌ها شبیه هم نشن.
@@ -111,6 +111,22 @@ def pick_separators():
         out.append(sep)
         pool = [p for p in pool if p[0].strip() != sep.strip()]
     return out
+
+
+def pad_title(t, tags, seps, n=100, goal=96):
+    """جمینای معمولاً عنوان رو کوتاه‌تر از ۱۰۰ می‌نویسه؛ عبارت‌های راست از برچسب‌های همین ویدیو (و آخرش «آپارات») ته عنوان اضافه می‌شن تا نزدیک سقف برسه."""
+    t = fit_title(t, n)
+    sep = (seps or [" - "])[-1]
+    for extra in list(tags) + ["آپارات"]:
+        if len(t) >= goal:
+            break
+        e = str(extra).strip()
+        if not e or e in t:
+            continue
+        cand = t + sep + e
+        if len(cand) <= n:
+            t = cand
+    return t
 
 
 def persian_tag(t):
@@ -444,7 +460,6 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
                 break
             if t2 and t2 not in USED_TITLES and len(t2) > len(out["title"]) - (0 if out["title"] not in USED_TITLES else 99):
                 out["title"] = t2
-        USED_TITLES.add(out["title"])
     out["category"] = closest(out.get("category") or str(ai.get("category", "") or ""), cats) or out.get("category", "")
     tags = list(out["tags"])
     for t in (ai.get("tags") or []):
@@ -462,6 +477,9 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
         except Exception as e:
             print("tags top-up failed", str(e)[:80])
     out["tags"] = tags
+    if ONVAN_PRO and not f.get("title"):
+        out["title"] = pad_title(out["title"], tags, seps)
+        USED_TITLES.add(out["title"])
     pl = ai.get("playlist") or ""
     out["playlist"] = closest(str(pl), list(open_lists)) if open_lists else ""
     if not out["title"] or not out["category"] or len(out["tags"]) < MIN_TAGS:
@@ -469,6 +487,35 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
     return out
 
 # ---------------- aparat: login, devices, playlists ----------------
+POPUP_BTN_RE = re.compile(r"^\s*(متوجه شدم|فهمیدم|بستن|بعداً|بعدا)\s*$")
+
+
+def dismiss_popups(pg, rounds=3):
+    """پنجره‌های اطلاع‌رسانی آپارات (مثلاً «آپاراتچی برای آیفون منتشر شد») صفحه رو قفل می‌کنن و کلیک‌ها رو می‌گیرن.
+    قبل از هر کاری روی صفحه اول اینا رو می‌بندیم: دکمه‌ی «متوجه شدم»/«بستن»، و اگه پنجره موند، Escape."""
+    closed = 0
+    for _ in range(rounds):
+        try:
+            pg.wait_for_timeout(500)
+            btn = pg.get_by_role("button", name=POPUP_BTN_RE)
+            if btn.count() and btn.first.is_visible():
+                btn.first.click(timeout=2500)
+                closed += 1
+                pg.wait_for_timeout(700)
+                continue
+            dlg = pg.locator("[role=dialog], [class*=modal i]").first
+            if dlg.count() and dlg.is_visible():
+                pg.keyboard.press("Escape")
+                closed += 1
+                pg.wait_for_timeout(700)
+                continue
+        except Exception:
+            pass
+        break
+    if closed:
+        print("popup closed:", closed)
+    return closed
+
 def login(page):
     page.goto("https://www.aparat.com/login?returnUrl=/reactupload", timeout=45000)
     page.locator("input").first.fill(USER)
@@ -477,6 +524,7 @@ def login(page):
     page.keyboard.press("Enter")
     page.wait_for_url("**/reactupload**", timeout=30000)
     page.wait_for_timeout(2000)
+    dismiss_popups(page)
 
 def old_device_buttons(pg):
     """دکمه‌ی «خروج از دستگاه» ردیف‌های وب‌دسکتاپِ Linux که آنلاین نیستن (موبایل و دستگاه فعلی هرگز)."""
@@ -501,7 +549,9 @@ def cleanup_devices(ctx):
     try:
         pg.goto("https://www.aparat.com/dashboard/settings/devices", timeout=45000)
         pg.wait_for_timeout(3000)
+        dismiss_popups(pg)
         for _ in range(12):
+            dismiss_popups(pg, 1)
             btns = old_device_buttons(pg)
             if not btns:
                 break
@@ -531,6 +581,8 @@ def read_playlists(ctx):
     pg = ctx.new_page()
     try:
         pg.goto("https://www.aparat.com/dashboard/myvideos/playlist", timeout=45000)
+        pg.wait_for_timeout(2500)
+        dismiss_popups(pg)
         pg.wait_for_selector(".playlist-cnt", timeout=30000)
         m = re.search(r"از\s*([0-9۰-۹]+)\s*لیست", pg.inner_text("body"))
         total = to_int(m.group(1)) if m else 0
@@ -556,6 +608,12 @@ def read_playlists(ctx):
             nxt.first.click()
             pg.wait_for_timeout(2500)
         return out
+    except Exception:
+        try:  # برای عیب‌یابی: صفحه‌ای که لیست پخش ازش خونده نشد
+            notify_photo(pg.screenshot(), "⚠️ صفحه‌ی لیست‌های پخش موقع خطا")
+        except Exception:
+            pass
+        raise
     finally:
         pg.close()
 
@@ -796,9 +854,12 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         S.set(idx, "باز کردن فرم آپارات", 0.12)
         page = ctx.new_page()
         page.goto("https://www.aparat.com/reactupload", timeout=45000)
+        page.wait_for_timeout(1500)
+        dismiss_popups(page)
         page.locator("input[type=file]").first.set_input_files(path)
         t_up = time.time()  # شروع آپلود به آپارات (برای گزارش سرعت)
         page.get_by_placeholder("عنوان ویدیو").wait_for(timeout=90000)
+        dismiss_popups(page)
 
         stage = "read categories"
         S.set(idx, "آماده‌سازی دسته‌ها", 0.18)
