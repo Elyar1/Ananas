@@ -1,4 +1,4 @@
-import os, re, sys, json, time, base64, atexit, difflib, random, subprocess, datetime as dt
+import os, re, sys, json, time, base64, atexit, difflib, random, shutil, subprocess, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -32,6 +32,7 @@ MIN_TAGS, MAX_TAGS = 3, 5
 PL_MAX, PL_WARN = 100, 90
 API = f"https://api.telegram.org/bot{TOKEN}"
 STATE = {"cats": None, "playlists": {}, "last_slot": None}
+SEQ = {"n": 0}  # شماره‌ی ویدیوی در حال آپلود (بخش‌های بریده‌شده هم جدا شمرده می‌شن)
 procs = {}
 TEHRAN = dt.timezone(dt.timedelta(hours=3, minutes=30))
 
@@ -318,6 +319,94 @@ def parse_caption(text):
     data = {k: v.strip() for k, v in data.items()}
     data["tags"] = [t.strip() for t in re.split(r"[،,\n]", data.get("tags", "")) if t.strip()]
     return data
+
+# ---------------- فصل‌ها: تشخیص از کپشن کاور و برش با ffmpeg ----------------
+# توضیحات یوتیوب رو توی کپشن کاور می‌ذاری؛ خط‌هایی که با زمان شروع می‌شن (00:00 عنوان) فصل حساب می‌شن و ویدیو به همون بخش‌ها بریده می‌شه.
+FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+CH_RE = re.compile(r"^\s*[-•▪\u2022]?\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b\s*[-–—:|.)]*\s*(.*\S)\s*$")
+MIN_PART = 45  # ثانیه؛ بخش کوتاه‌تر به بخش قبلی می‌چسبه
+
+
+def parse_chapters(text):
+    seen, out = set(), []
+    for line in str(text or "").translate(FA_DIGITS).splitlines():
+        m = CH_RE.match(line)
+        if not m:
+            continue
+        h, mi, se, title = m.groups()
+        if int(se) > 59:
+            continue
+        sec = int(h or 0) * 3600 + int(mi) * 60 + int(se)
+        if sec in seen:
+            continue
+        seen.add(sec)
+        out.append((sec, title.strip()))
+    return sorted(out) if len(out) >= 2 else []
+
+
+def notes_without_chapters(text, limit=700):
+    keep = [l.strip() for l in str(text or "").translate(FA_DIGITS).splitlines() if l.strip() and not CH_RE.match(l)]
+    return "\n".join(keep)[:limit]
+
+
+def fit_chapters(chs, dur, min_len=MIN_PART):
+    """[(شروع، عنوان)] + طول ویدیو -> [{start,end,title}]؛ اولی از صفر شروع می‌شه و بخش‌های کوتاه ادغام می‌شن. کمتر از ۲ بخش = بدون برش."""
+    chs = list(chs)
+    if chs and chs[0][0] > 0:
+        chs[0] = (0, chs[0][1])
+    out = []
+    for i, (st, t) in enumerate(chs):
+        if st >= dur - 1:
+            break
+        en = min(chs[i + 1][0] if i + 1 < len(chs) else dur, dur)
+        out.append({"start": st, "end": en, "title": t})
+    merged = []
+    for c in out:
+        if merged and c["end"] - c["start"] < min_len:
+            merged[-1]["end"] = c["end"]
+        else:
+            merged.append(c)
+    if len(merged) >= 2 and merged[0]["end"] - merged[0]["start"] < min_len:
+        merged[1]["start"] = merged[0]["start"]
+        merged = merged[1:]
+    return merged if len(merged) >= 2 else []
+
+
+def fmt_ts(sec):
+    sec = int(sec)
+    return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+def ensure_ffmpeg():
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        return True
+    try:  # فقط وقتی ویدیو فصل داره و ffmpeg نیست نصب می‌شه (چند ده ثانیه)
+        subprocess.run(["sudo", "apt-get", "update", "-qq"], check=True, timeout=180, capture_output=True)
+        subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "ffmpeg"], check=True, timeout=420, capture_output=True)
+    except Exception:
+        return False
+    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+
+def probe_duration(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
+                       capture_output=True, text=True, timeout=60)
+    return float(r.stdout.strip())
+
+
+def cut_part(src, start, end, dst):
+    # بدون دوباره‌کدگذاری (سریع)؛ شروع برش روی نزدیک‌ترین کی‌فریم قبلی می‌افته و ممکنه چند ثانیه جابه‌جا باشه
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(start), "-i", src, "-t", str(max(end - start, 1)), "-c", "copy",
+                        "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", dst], capture_output=True, text=True, timeout=900)
+    if r.returncode != 0 or not os.path.exists(dst) or os.path.getsize(dst) < 10000:
+        raise RuntimeError("برش ناموفق: " + (r.stderr or "")[-200:])
+
+
+def grab_frame(src, at, dst):
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(max(at, 0)), "-i", src, "-frames:v", "1", "-q:v", "3", dst],
+                       capture_output=True, text=True, timeout=120)
+    return r.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 1000
+
 
 def closest(v, options):
     v = (v or "").strip()
@@ -822,36 +911,17 @@ def find_link(page):
     return "https://www.aparat.com/v/" + m.group(1) if m else None
 
 # ---------------- main flow ----------------
-def process(ctx, idx, total, mid, cid, proc, start_next):
-    tag = f"[{idx}/{total}] "
-    stage, page, path, cover_path = "download", None, None, None
+def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=None):
+    """یک ویدیو (یا یک بخش بریده‌شده) رو توی آپارات آپلود می‌کنه. f = فیلدهای پارس‌شده‌ی کپشن."""
+    SEQ["n"] += 1
+    n = SEQ["n"]
+    tag = f"[{n}/{S.total}] " + (f"بخش {part[0]} از {part[1]} " if part else "")
+    stage, page = "open upload page", None
     try:
-        S.set(idx, "دانلود از تلگرام", 0.02)
-        while proc.poll() is None:
-            S.push()
-            time.sleep(3)
-        rc = proc.wait()
-        start_next()  # دانلود ویدیوی بعدی هم‌زمان با آپلود این یکی
-        if rc != 0:
-            print("stage failed: download")
-            return False  # tg_fetch خودش خطا رو گزارش کرده
-        mf = f"meta_{mid}.json"
-        with open(mf, encoding="utf-8") as fh:
-            meta = json.load(fh)
-        os.remove(mf)
-        path, caption = meta["path"], meta["caption"]
-        notify(f"{tag}⬇️ دانلود شد ({meta['size']/1e6:.0f} MB، {meta['secs']} ثانیه). آپلود شروع شد.")
-        if meta.get("cover"):
-            cover_path = meta["cover"]
-        elif cid:
-            notify(f"{tag}⚠️ کاور دانلود نشد؛ بدون کاور ادامه می‌دم.")
-        f = parse_caption(caption)
-        if len(f["tags"]) > MAX_TAGS:
-            raise RuntimeError(f"حداکثر {MAX_TAGS} برچسب مجازه")
         save_only = f.get("mode", "").startswith("ذخیره")
 
         stage = "open upload page"
-        S.set(idx, "باز کردن فرم آپارات", 0.12)
+        S.set(n, "باز کردن فرم آپارات", 0.12)
         page = ctx.new_page()
         page.goto("https://www.aparat.com/reactupload", timeout=45000)
         page.wait_for_timeout(1500)
@@ -862,7 +932,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         dismiss_popups(page)
 
         stage = "read categories"
-        S.set(idx, "آماده‌سازی دسته‌ها", 0.18)
+        S.set(n, "آماده‌سازی دسته‌ها", 0.18)
         open_lists = {t: c for t, c in STATE["playlists"].items() if c < PL_MAX}
         missing = (not f.get("title")) or (not f.get("category")) or len(f["tags"]) < MIN_TAGS
         if STATE["cats"] is None and (missing or open_lists):
@@ -876,11 +946,11 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         cats = STATE["cats"] or FALLBACK_CATS
 
         stage = "metadata"
-        S.set(idx, "ساخت عنوان و توضیحات" if DESC_AI else "ساخت عنوان و برچسب", 0.2)
-        fin = build_fields(f, caption, cats, open_lists, cover_path, meta.get("cover_caption", ""))
+        S.set(n, "ساخت عنوان و توضیحات" if DESC_AI else "ساخت عنوان و برچسب", 0.2)
+        fin = build_fields(f, ai_caption, cats, open_lists, cover_path, owner_note)
 
         stage = "fill form"
-        S.set(idx, "پر کردن فرم", 0.25)
+        S.set(n, "پر کردن فرم", 0.25)
         page.get_by_placeholder("عنوان ویدیو").fill(fin["title"][:100])
         if fin.get("description"):
             page.get_by_placeholder("توضیحات ویدیو").fill(fin["description"][:2000])
@@ -891,7 +961,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         pl_note = "—"
         if fin["playlist"]:
             stage = "playlist"
-            S.set(idx, "انتخاب لیست پخش", 0.28)
+            S.set(n, "انتخاب لیست پخش", 0.28)
             try:
                 pl_note = fin["playlist"] if pick(page, "ذخیره در لیست پخش", fin["playlist"]) else "انتخاب نشد"
             except Exception:
@@ -904,36 +974,36 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
             page.wait_for_timeout(800)
         elif SCHED_START and SCHED_STEP:
             stage = "schedule"
-            S.set(idx, "ثبت زمان‌بندی", 0.3)
-            sched_note = set_schedule(page, next_slot(idx - 1))
+            S.set(n, "ثبت زمان‌بندی", 0.3)
+            sched_note = set_schedule(page, next_slot(n - 1))
 
         stage = "wait upload"
-        S.set(idx, "آپلود به آپارات", 0.3)
-        wait_ready(page, idx)
+        S.set(n, "آپلود به آپارات", 0.3)
+        wait_ready(page, n)
         up_secs = max(1, int(time.time() - t_up))
-        up_note = f"{up_secs // 60} دقیقه و {up_secs % 60} ثانیه ({meta['size'] / 1e6 / up_secs:.2f} مگابایت بر ثانیه)"
+        up_note = f"{up_secs // 60} دقیقه و {up_secs % 60} ثانیه ({size / 1e6 / up_secs:.2f} مگابایت بر ثانیه)"
         print("aparat upload:", up_note)
 
         cover_note = "—"
         if cover_path:
             stage = "cover"
-            S.set(idx, "بارگذاری کاور", 0.88)
+            S.set(n, "بارگذاری کاور", 0.88)
             try:
                 set_cover(page, cover_path)
                 cover_note = "✅"
-                if idx == 1:
+                if n == 1:
                     notify_photo(page.screenshot(), f"{tag}بررسی کاور")
             except Exception as e:
                 cover_note = f"❌ ({type(e).__name__})"
 
         stage = "publish"
-        S.set(idx, "انتشار", 0.93)
+        S.set(n, "انتشار", 0.93)
         cancel = page.locator("button:has-text('انصراف')").first
         btn = cancel.locator("xpath=..").locator("button").filter(has_not_text="انصراف").first
         btn.click()
 
         stage = "get link"
-        S.set(idx, "گرفتن لینک", 0.96)
+        S.set(n, "گرفتن لینک", 0.96)
         link = None
         for _ in range(40):
             link = find_link(page)
@@ -979,6 +1049,94 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 page.close()
             except Exception:
                 pass
+
+
+def process(ctx, idx, total, mid, cid, proc, start_next):
+    """یک آیتم صف: دانلود از تلگرام، برش به فصل‌ها (اگه فصل داشت)، آپلود هر ویدیو. خروجی: (تعداد موفق، تعداد ویدیوهای این آیتم)"""
+    tag = f"[{idx}/{S.total}] "
+    path, cover_path = None, None
+    try:
+        S.set(idx, "دانلود از تلگرام", 0.02)
+        while proc.poll() is None:
+            S.push()
+            time.sleep(3)
+        rc = proc.wait()
+        start_next()  # دانلود ویدیوی بعدی هم‌زمان با آپلود این یکی
+        if rc != 0:
+            print("stage failed: download")
+            S.done += 1
+            S.frac = 0.0
+            return 0, 1  # tg_fetch خودش خطا رو گزارش کرده
+        mf = f"meta_{mid}.json"
+        with open(mf, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        os.remove(mf)
+        path, caption = meta["path"], meta["caption"]
+        cover_caption = meta.get("cover_caption", "")
+        notify(f"{tag}⬇️ دانلود شد ({meta['size']/1e6:.0f} MB، {meta['secs']} ثانیه). آپلود شروع شد.")
+        if meta.get("cover"):
+            cover_path = meta["cover"]
+        elif cid:
+            notify(f"{tag}⚠️ کاور دانلود نشد؛ بدون کاور ادامه می‌دم.")
+        f = parse_caption(caption)
+        if len(f["tags"]) > MAX_TAGS:
+            raise RuntimeError(f"حداکثر {MAX_TAGS} برچسب مجازه")
+
+        # فصل‌ها: اول کپشن کاور (توضیحات یوتیوب)، بعد کپشن خود ویدیو
+        chs = parse_chapters(cover_caption) or parse_chapters(caption)
+        chapters = []
+        if chs:
+            S.set(idx, "برش ویدیو به فصل‌ها", 0.05)
+            if ensure_ffmpeg():
+                chapters = fit_chapters(chs, probe_duration(path))
+            else:
+                notify(f"{tag}⚠️ ffmpeg نصب نشد؛ ویدیو بدون برش آپلود می‌شه.")
+        if not chapters:
+            ok = upload_video(ctx, path, f, caption, cover_path, cover_caption, meta["size"])
+            S.done += 1
+            S.frac = 0.0
+            return (1 if ok else 0), 1
+
+        n_parts = len(chapters)
+        S.total += n_parts - 1
+        lines = [f"{k}) {fmt_ts(c['start'])}–{fmt_ts(c['end'])}  {c['title'][:60]}" for k, c in enumerate(chapters, 1)]
+        notify(f"{tag}✂️ ویدیو به {n_parts} بخش بریده می‌شه (فصل‌های کپشن؛ برش روی کی‌فریم، چند ثانیه جابه‌جایی ممکنه):\n" + "\n".join(lines))
+        base_note = notes_without_chapters(cover_caption or caption)
+        ok_n = 0
+        for k, c in enumerate(chapters, 1):
+            part_path = f"part_{mid}_{k}.mp4"
+            part_cover, own_cover = None, False
+            try:
+                S.set(SEQ["n"] + 1, f"برش بخش {k} از {n_parts}", 0.05)
+                cut_part(path, c["start"], c["end"], part_path)
+                if k == 1 and cover_path:
+                    part_cover = cover_path  # کاوری که فرستادی برای بخش اول
+                else:
+                    pc = f"part_{mid}_{k}.jpg"
+                    if grab_frame(path, c["start"] + (c["end"] - c["start"]) * 0.35, pc):
+                        part_cover, own_cover = pc, True
+                fp = dict(f)
+                fp["title"], fp["description"] = "", ""  # عنوان و توضیحات هر بخش از اسم فصل ساخته می‌شه
+                note = (base_note + f"\nThis video is part {k} of {n_parts} of a longer video. Its own chapter title is: {c['title']}").strip()
+                ok = upload_video(ctx, part_path, fp, c["title"], part_cover, note, os.path.getsize(part_path), part=(k, n_parts))
+                ok_n += 1 if ok else 0
+            except Exception as e:
+                print("stage failed: split part")
+                notify(f"{tag}❌ بخش {k} از {n_parts}: {type(e).__name__}: {str(e)[:300]}")
+            finally:
+                for pth in (part_path, part_cover if own_cover else None):
+                    if pth and os.path.exists(pth):
+                        os.remove(pth)
+                S.done += 1
+                S.frac = 0.0
+        return ok_n, n_parts
+    except Exception as e:
+        print("stage failed: process")
+        notify(f"{tag}❌ خطا: {type(e).__name__}: {str(e)[:400]}")
+        S.done += 1
+        S.frac = 0.0
+        return 0, 1
+    finally:
         for pth in (path, cover_path):
             if pth and os.path.exists(pth):
                 os.remove(pth)
@@ -1027,15 +1185,14 @@ def main():
         for i, (mid, cid) in enumerate(ITEMS, 1):
             nxt = ITEMS[i] if i < len(ITEMS) else None
             start_next = (lambda n=nxt: start_fetch(*n)) if nxt is not None else (lambda: None)
-            if process(ctx, i, len(ITEMS), mid, cid, procs.pop(mid), start_next):
-                ok += 1
-            S.done += 1
-            S.frac = 0.0
-        S.finish(("✅" if ok == len(ITEMS) else "⚠️") + f" تموم شد: {fa(ok)} از {fa(len(ITEMS))} ویدیو موفق")
-        if len(ITEMS) > 1:
-            notify(f"پایان: {ok} از {len(ITEMS)} ویدیو موفق")
-        notify_owner(f"👤 چت {CHAT} ← کانال {CHANNEL}: {ok} از {len(ITEMS)} ویدیو موفق")
+            ok_n, _ = process(ctx, i, len(ITEMS), mid, cid, procs.pop(mid), start_next)
+            ok += ok_n
+        total_v = S.total  # با برش به فصل‌ها از تعداد آیتم‌ها بیشتر می‌شه
+        S.finish(("✅" if ok == total_v else "⚠️") + f" تموم شد: {fa(ok)} از {fa(total_v)} ویدیو موفق")
+        if total_v > 1:
+            notify(f"پایان: {ok} از {total_v} ویدیو موفق")
+        notify_owner(f"👤 چت {CHAT} ← کانال {CHANNEL}: {ok} از {total_v} ویدیو موفق")
         browser.close()
-        sys.exit(0 if ok == len(ITEMS) else 1)
+        sys.exit(0 if ok == total_v else 1)
 
 main()
