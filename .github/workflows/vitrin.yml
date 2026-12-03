@@ -2,8 +2,6 @@ name: aparat-vitrin
 on:
   workflow_dispatch:
     inputs:
-      slug:
-        default: "REDACTED"
       thresh:
         default: "250"
       dry:
@@ -25,7 +23,7 @@ jobs:
       - run: pip install -q --disable-pip-version-check playwright requests && playwright install --with-deps chromium
       - run: python vitrin.py
         env:
-          VITRIN_SLUG: ${{ inputs.slug }}
+          VITRIN_SLUG: ${{ secrets.VITRIN_SLUG }}
           VITRIN_THRESH: ${{ inputs.thresh }}
           VITRIN_DRY: ${{ inputs.dry }}
           APARAT_USER: ${{ secrets.APARAT_USER }}
