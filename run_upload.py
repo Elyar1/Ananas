@@ -424,33 +424,80 @@ def fmt_ts(sec):
     return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60:02d}:{sec % 60:02d}"
 
 
+FF = {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe", "tried": False, "ok": False, "reason": ""}
+
+
+def _apt_ffmpeg():
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+    try:
+        # خطای «apt-get update» (مثلاً یک مخزن خراب) نباید جلوی نصب رو بگیره؛ منتظر آزاد شدن قفل apt هم می‌مونیم
+        subprocess.run(["sudo", "-n", "apt-get", "-o", "DPkg::Lock::Timeout=180", "update", "-qq"], capture_output=True, text=True, timeout=240, env=env)
+        r = subprocess.run(["sudo", "-n", "apt-get", "-o", "DPkg::Lock::Timeout=180", "install", "-y", "-qq", "--no-install-recommends", "ffmpeg"],
+                           capture_output=True, text=True, timeout=480, env=env)
+    except Exception as e:
+        return False, f"apt: {type(e).__name__}"
+    if r.returncode == 0 and shutil.which("ffmpeg"):
+        return True, ""
+    return False, "apt: " + ((r.stderr or r.stdout or "")[-160:]).replace("\n", " ")
+
+
+def _pip_ffmpeg():
+    # راه دوم: فایل اجرایی ffmpeg که داخل بسته‌ی پایتونی imageio-ffmpeg میاد (بدون apt؛ ffprobe نداره)
+    try:
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "imageio-ffmpeg"],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            return None, "pip: " + ((r.stderr or "")[-120:]).replace("\n", " ")
+        import importlib
+        exe = importlib.import_module("imageio_ffmpeg").get_ffmpeg_exe()
+        return (exe, "") if exe and os.path.exists(exe) else (None, "pip: exe not found")
+    except Exception as e:
+        return None, f"pip: {type(e).__name__}"
+
+
 def ensure_ffmpeg():
-    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+    """ffmpeg آماده‌ست؟ اول چیزی که روی ران هست، بعد apt، بعد pip. بار اول نتیجه رو ذخیره می‌کنیم تا برای هر ویدیو دوباره تلاش نشه."""
+    if FF["tried"]:
+        return FF["ok"]
+    FF["tried"] = True
+    if shutil.which("ffmpeg"):
+        FF["ok"] = True
+        FF["ffprobe"] = "ffprobe" if shutil.which("ffprobe") else None
         return True
-    try:  # فقط وقتی ویدیو فصل داره و ffmpeg نیست نصب می‌شه (چند ده ثانیه)
-        subprocess.run(["sudo", "apt-get", "update", "-qq"], check=True, timeout=180, capture_output=True)
-        subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "ffmpeg"], check=True, timeout=420, capture_output=True)
-    except Exception:
-        return False
-    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+    ok, why1 = _apt_ffmpeg()
+    if ok:
+        FF["ok"], FF["ffprobe"] = True, ("ffprobe" if shutil.which("ffprobe") else None)
+        return True
+    exe, why2 = _pip_ffmpeg()
+    if exe:
+        FF["ok"], FF["ffmpeg"], FF["ffprobe"] = True, exe, None
+        return True
+    FF["reason"] = f"{why1} | {why2}"[:300]
+    return False
 
 
 def probe_duration(path):
-    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
-                       capture_output=True, text=True, timeout=60)
-    return float(r.stdout.strip())
+    if FF.get("ffprobe"):
+        r = subprocess.run([FF["ffprobe"], "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
+                           capture_output=True, text=True, timeout=60)
+        return float(r.stdout.strip())
+    r = subprocess.run([FF["ffmpeg"], "-hide_banner", "-i", path], capture_output=True, text=True, timeout=60)  # بدون ffprobe: مدت از خروجی ffmpeg
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
+    if not m:
+        raise RuntimeError("مدت ویدیو خونده نشد")
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
 
 
 def cut_part(src, start, end, dst):
     # بدون دوباره‌کدگذاری (سریع)؛ شروع برش روی نزدیک‌ترین کی‌فریم قبلی می‌افته و ممکنه چند ثانیه جابه‌جا باشه
-    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(start), "-i", src, "-t", str(max(end - start, 1)), "-c", "copy",
+    r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-ss", str(start), "-i", src, "-t", str(max(end - start, 1)), "-c", "copy",
                         "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", dst], capture_output=True, text=True, timeout=900)
     if r.returncode != 0 or not os.path.exists(dst) or os.path.getsize(dst) < 10000:
         raise RuntimeError("برش ناموفق: " + (r.stderr or "")[-200:])
 
 
 def grab_frame(src, at, dst):
-    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", str(max(at, 0)), "-i", src, "-frames:v", "1", "-q:v", "3", dst],
+    r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-ss", str(max(at, 0)), "-i", src, "-frames:v", "1", "-q:v", "3", dst],
                        capture_output=True, text=True, timeout=120)
     return r.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 1000
 
@@ -1153,7 +1200,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
             if ensure_ffmpeg():
                 chapters = fit_chapters(chs, probe_duration(path))
             else:
-                notify(f"{tag}⚠️ ffmpeg نصب نشد؛ ویدیو بدون برش آپلود می‌شه.")
+                notify(f"{tag}⚠️ ffmpeg نصب نشد؛ ویدیو بدون برش آپلود می‌شه.\nدلیل: {FF['reason'] or 'نامشخص'}")
         if not chapters:
             ok = upload_video(ctx, path, f, caption, cover_path, cover_caption, meta["size"])
             S.done += 1
