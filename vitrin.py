@@ -7,7 +7,8 @@ import os, re, sys, time, requests
 TOKEN = os.environ.get("TG_BOT_TOKEN", "")
 CHAT = os.environ.get("TG_OWNER_ID", "")
 API = f"https://api.telegram.org/bot{TOKEN}"
-SLUG = (os.environ.get("VITRIN_SLUG") or "REDACTED").strip()
+# اسم عمومی کانال (بعد از aparat.com/) از GitHub Secret به اسم VITRIN_SLUG میاد؛ ریپو پابلیکه و اسم نباید توی کد یا ورودی‌های workflow باشه
+SLUG = (os.environ.get("VITRIN_SLUG") or "").strip()
 try:
     THRESH = max(1, int(os.environ.get("VITRIN_THRESH") or 250))
 except ValueError:
@@ -230,8 +231,11 @@ def click_menu_item(page, vid, want):
 
 def main():
     from playwright.sync_api import sync_playwright
+    if not SLUG:
+        notify("❌ ویترین: Secret به اسم VITRIN_SLUG ساخته نشده (اسم عمومی کانال، بعد از aparat.com/ توی آدرس کانال).")
+        sys.exit(1)
     if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,40}", SLUG):
-        notify("❌ ویترین: اسم کانال معتبر نیست.")
+        notify("❌ ویترین: مقدار VITRIN_SLUG معتبر نیست (فقط حرف انگلیسی، عدد، _ . -).")
         sys.exit(1)
     with sync_playwright() as p:
         browser = p.chromium.launch()
