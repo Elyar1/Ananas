@@ -24,7 +24,7 @@ POP_RE = re.compile(r"^\s*محبوب[\u200c ]?ترین\s*$")
 SEP_RE = re.compile(r"[؛;,،:|/\\\-–—•·]+")
 COLS = ["tab", "rank", "rank_pop", "id", "url", "title", "title_len", "doc_title", "og_title", "seps", "n_segments",
         "seg1_before_semicolon", "tags_n", "tags", "hashtags_n", "hashtags", "desc_len", "desc", "desc_src",
-        "views", "likes", "like_pct", "published", "published_rel", "duration_s", "panel", "retried"]
+        "views", "likes", "like_pct", "published", "published_rel", "age_min", "est_tehran", "time_prec", "duration_s", "panel", "retried"]
 
 # همه‌ی داده‌ی لازم رو با یک فراخوانی از صفحه می‌خونه
 PAGE_JS = r"""() => {
@@ -221,6 +221,92 @@ def parse(d, vid, tab, rank):
         "views": views, "likes": likes, "like_pct": round(likes * 100 / views, 2) if views and likes is not None else "",
         "published": str(ld.get("uploadDate") or ""), "published_rel": rel_txt, "duration_s": dur, "panel": "", "retried": "",
     }
+
+
+# ---------- ساعت انتشار از روی «N ساعت پیش» ----------
+UNITS = {"ثانیه": 1 / 60, "دقیقه": 1, "ساعت": 60, "روز": 1440, "هفته": 10080, "ماه": 43200, "سال": 525600}
+WORD_N = {"یک": 1, "نیم": 0.5, "دو": 2, "سه": 3}
+
+
+def age_minutes(rel):
+    """از متن نسبی مثل «4 ساعت پیش» سن ویدیو رو به دقیقه و واحد برمی‌گردونه؛ (None, '') اگه نفهمید."""
+    t = (rel or "").translate(FA)
+    if "لحظ" in t:
+        return 0.0, "دقیقه"
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(ثانیه|دقیقه|ساعت|روز|هفته|ماه|سال)\s*(?:پیش|قبل)", t)
+    if m:
+        return float(m.group(1)) * UNITS[m.group(2)], m.group(2)
+    m = re.search(r"(یک|نیم|دو|سه)\s*(ثانیه|دقیقه|ساعت|روز|هفته|ماه|سال)\s*(?:پیش|قبل)", t)
+    if m:
+        return WORD_N[m.group(1)] * UNITS[m.group(2)], m.group(2)
+    return None, ""
+
+
+def tehran_str(ts):
+    g = time.gmtime(ts + 12600)  # +03:30 (بدون ساعت تابستانی)
+    return f"{g.tm_year}-{g.tm_mon:02d}-{g.tm_mday:02d} {g.tm_hour:02d}:{g.tm_min:02d}"
+
+
+def add_time_fields(r, ts):
+    """زمان انتشار تقریبی = لحظه‌ی خوندن صفحه منهای سن. دقت: دقیقه‌ای (زیر یک ساعت)، حدود ±۳۰ تا ۶۰ دقیقه (ساعتی)، فقط روز (قدیمی‌تر)."""
+    mins, unit = age_minutes(r.get("published_rel"))
+    r["age_min"], r["est_tehran"], r["time_prec"] = "", "", ""
+    if mins is None:
+        return
+    r["age_min"] = round(mins, 1)
+    if unit in ("ثانیه", "دقیقه"):
+        r["time_prec"] = "minute"
+    elif unit == "ساعت":
+        r["time_prec"] = "hour"
+    else:
+        r["time_prec"] = "day"
+    r["est_tehran"] = tehran_str(ts - mins * 60)
+    r["_est_ts"] = ts - mins * 60
+
+
+def time_report(rows):
+    """گزارش ساعت‌های انتشار: فقط ویدیوهای با دقت دقیقه‌ای یا ساعتی (کمتر از حدود ۲۴ ساعت)."""
+    timed = sorted([r for r in rows if r.get("time_prec") in ("minute", "hour") and r.get("_est_ts")], key=lambda r: r["_est_ts"])
+    days = [r for r in rows if r.get("time_prec") == "day"]
+    out = ["🕒 ساعت انتشار (وقت تهران) از روی «N ساعت پیش»"]
+    if not timed:
+        out.append("هیچ ویدیویی با سن کمتر از یک روز نبود؛ ساعت انتشار خونده نشد.")
+        return "\n".join(out)
+    out.append(f"{len(timed)} ویدیو با دقت ساعتی یا بهتر، {len(days)} ویدیوی قدیمی‌تر (فقط «N روز پیش»، ساعتشون معلوم نیست)")
+    n_min = sum(1 for r in timed if r["time_prec"] == "minute")
+    out.append(f"دقت: {n_min} تا دقیقه‌ای (زیر یک ساعت)، {len(timed) - n_min} تا حدود ±۳۰ تا ۶۰ دقیقه")
+    # دسته‌ها: ویدیوهایی که فاصله‌شون از قبلی ≤ ۳۰ دقیقه‌ست یک دسته حساب می‌شن
+    batches, cur = [], [timed[0]]
+    for a, b in zip(timed, timed[1:]):
+        if (b["_est_ts"] - a["_est_ts"]) / 60 <= 30:
+            cur.append(b)
+        else:
+            batches.append(cur)
+            cur = [b]
+    batches.append(cur)
+    out.append("")
+    out.append(f"دسته‌ها ({len(batches)} دسته):")
+    for bt in batches[:20]:
+        t0, t1 = tehran_str(bt[0]["_est_ts"])[5:], tehran_str(bt[-1]["_est_ts"])[11:]
+        out.append(f"• {t0}" + (f" تا {t1}" if len(bt) > 1 and t1 != t0[6:] else "") + f"  ({len(bt)} ویدیو)")
+    if len(batches) > 20:
+        out.append(f"… و {len(batches) - 20} دسته‌ی دیگه (توی CSV)")
+    sgaps = [(bt2[0]["_est_ts"] - bt1[0]["_est_ts"]) / 3600 for bt1, bt2 in zip(batches, batches[1:])]
+    out.append("")
+    if len(sgaps) >= 3:
+        mean = statistics.mean(sgaps)
+        cv = statistics.pstdev(sgaps) / mean if mean else 9
+        verdict = "تقریباً منظم" if cv < 0.3 else ("نیمه‌منظم" if cv < 0.6 else "نامنظم")
+        out.append(f"فاصله‌ی شروع دسته‌ها: میانه {statistics.median(sgaps):.1f} ساعت، پراکندگی (CV) {cv:.2f} ← {verdict}")
+    else:
+        out.append("دسته‌ی کافی برای قضاوت درباره‌ی نظم نیست (حداقل ۴ دسته لازمه)؛ یک بار دیگه، چند ساعت بعد یا فردا، اسکن کن.")
+    hist = {}
+    for r in timed:
+        h = int(r["est_tehran"][11:13])
+        hist[h] = hist.get(h, 0) + 1
+    out.append("ساعت‌های انتشار (تعداد): " + "، ".join(f"{h:02d}:{c}" for h, c in sorted(hist.items())))
+    out.append("\nتوجه: نمونه کوچکه و فقط حدود یک روز اخیر رو می‌بینه؛ برای نتیجه‌ی مطمئن‌تر چند روز و چند ساعت مختلف اسکن کن.")
+    return "\n".join(out)
 
 
 def to_csv(rows):
@@ -421,6 +507,7 @@ def main():
                             pass
                         raise
                     continue
+                add_time_fields(r, time.time())
                 rows.append(r)
                 done[vid] = r
                 if len(rows) == 1:
@@ -445,6 +532,10 @@ def main():
             if rows:
                 notify_doc(f"scan_{SLUG}_{stamp}.csv", to_csv(rows), f"{SLUG}: {len(rows)} ویدیو")
                 notify("✅ " + summary(rows) + f"\n{took()}")
+                try:
+                    notify(time_report(rows))
+                except Exception as e:
+                    print("time_report failed", type(e).__name__)
             browser.close()
 
 
