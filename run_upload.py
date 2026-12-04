@@ -71,6 +71,7 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 - description: 3-5 short sentences, max 1000 characters. The first sentence contains the main search phrase and says what the video is about. Then say what the viewer sees or learns, using related search phrases naturally. End with a short friendly call to comment or follow. No links, no hashtags, no repeated words.
 - tags: exactly 5 different short tags written ONLY in Persian letters (1-4 words, no commas, no English letters: write foreign names in Persian letters): the main search phrase; the main phrase plus جدید or another true modifier; a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X); a related search with the context of the video; and one common alternative spelling or joined form that people really type, only if it is real.
 - You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
+- series_name (optional): the series, game or character name chosen by the owner, in Persian letters. It MUST be the first phrase of the title (exactly as written) and the first tag; build the rest of the title and the other tags around it.
 - known_names (optional): exact Persian spellings of names that appear in the caption or owner_note; whenever such a name is needed, write it exactly like this, in Persian letters.
 - owner_note (optional): extra facts written by the channel owner, for example names of characters in the video. It is the most reliable source; use it for title, description and tags. If it is missing, rely on the caption.
 - An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game, comic or anime character only if you are completely sure; if a character only looks similar to another one, do NOT name it and use a general word instead (for example سوپرقهرمان‌ها, شخصیت‌های کارتونی). Never name real people, and never invent anything that is not in the caption, owner_note or image.
@@ -89,6 +90,7 @@ Return ONLY a JSON object with keys: title, description, category, tags, playlis
 - description: max 1200 characters. First line: one short sentence with the main search phrase saying what the video is about. Then 2-3 short sentences about what the viewer sees, using related search phrases. Then a column of 8 to 15 hashtags, one per line, Persian letters only, words joined with underscores, all about this video: the main phrase, the phrase plus جدید, the phrase plus طولانی (only if true), the character/game/series name, کارتون_ and برنامه_کودک_ variants when they fit, and one common alternative spelling. No links, nothing invented.
 - tags: exactly 5 different short tags written ONLY in Persian letters (1-4 words, no commas, no English letters: write foreign names in Persian letters): the main search phrase; the main phrase plus جدید or another true modifier; a type word plus the name (کارتون X, بازی X, آموزش X, برنامه کودک X); a related search with the context of the video; and one common alternative spelling or joined form that people really type (for example ماینکرفت and ماین کرافت). Never invent a spelling nobody uses.
 - You only see the caption, not the video. The caption may be copied from a downloader bot and contain junk (bot usernames, quality like 480p, language codes, foreign words, arrows, emojis): ignore the junk and use only the real title and hashtags.
+- series_name (optional): the series, game or character name chosen by the owner, in Persian letters. It MUST be the first phrase of the title (exactly as written) and the first tag; build the rest of the title and the other tags around it.
 - known_names (optional): exact Persian spellings of names that appear in the caption or owner_note; whenever such a name is needed, write it exactly like this, in Persian letters.
 - owner_note (optional): extra facts written by the channel owner, for example names of characters or the game in the video. It is the most reliable source; use it for title, description and tags. If it is missing, rely on the caption.
 - An image (the video cover) may be attached. Use it only to understand the topic; name a cartoon, game, comic or anime character only if you are completely sure; if a character only looks similar to another one, do NOT name it and use a general word instead (for example سوپرقهرمان‌ها, شخصیت‌های کارتونی). Never name real people, and never invent anything that is not in the caption, owner_note or image.
@@ -175,6 +177,42 @@ def ensure_alt_spelling(tags):
     else:
         out.append(joined)
     return out
+
+
+SERIES_RE = re.compile(r"^\s*(?:سری|سریال|series)\s*[:：]\s*(.+?)\s*$", re.I | re.M)
+
+
+def parse_series(*texts):
+    """خط «سری: اسم» توی کپشن کاور (یا کپشن ویدیو)؛ فقط اسم فارسی قبول می‌شه."""
+    for t in texts:
+        m = SERIES_RE.search(str(t or ""))
+        if m:
+            v = re.sub(r"\s+", " ", m.group(1)).strip()[:40]
+            if v and not re.search(r"[A-Za-z]", v):
+                return v
+    return ""
+
+
+def put_series_first(title, series, seps, n=100):
+    """اسم سری اولین عبارت عنوان بشه؛ اگه از ۱۰۰ بلندتر شد، عبارت‌های وسط حذف می‌شن (اولی و آخری که موضوع ویدیوئه می‌مونن)."""
+    t = str(title or "").strip()
+    if t.startswith(series):
+        return t
+    parts = [x.strip() for x in re.split(r"\s*[،,/:؛\-]+\s*", t) if x.strip() and x.strip() != series]
+    seps = seps or [" - "]
+    def join(ph):
+        out = ph[0]
+        for i, x in enumerate(ph[1:]):
+            out += seps[i % len(seps)] + x
+        return out
+    ph = [series] + parts
+    while len(join(ph)) > n and len(ph) > 3:
+        ph.pop(len(ph) // 2)
+    return fit_title(join(ph), n)
+
+
+def put_series_tag(tags, series):
+    return ([series] + [t for t in tags if t != series])[:MAX_TAGS]
 
 
 def persian_tag(t):
@@ -592,14 +630,25 @@ SYSTEM_NODESC = re.sub(r"\n- description:[^\n]*", "", SYSTEM.replace("title, des
 SYSTEM_PRO_NODESC = re.sub(r"\n- description:[^\n]*", "", SYSTEM_PRO.replace("title, description, category, tags, playlist", "title, category, tags, playlist"))
 
 
+DANGLING = {"قسمت", "پارت", "بخش", "شماره", "فصل", "و", "در", "با", "از", "به", "برای", "که", "را", "تا", "بر", "روی", "یک"}
+
+
+def strip_dangling(t):
+    """عنوان نباید با کلمه‌ی ناقص تموم بشه (مثلاً «قسمت» وقتی «اول» با برش افتاده)."""
+    w = str(t or "").split(" ")
+    while len(w) > 1 and w[-1].strip(" ،,-/؛:") in DANGLING:
+        w.pop()
+    return " ".join(w).rstrip(" ،,-/؛:")
+
+
 def fit_title(t, n=100):
-    """عنوان پرو باید حداکثر ۱۰۰ کاراکتر باشه؛ اگه بلندتر شد سر آخرین جداکننده‌ی معقول بریده می‌شه (نه وسط کلمه)."""
+    """عنوان پرو باید حداکثر ۱۰۰ کاراکتر باشه؛ اگه بلندتر شد سر آخرین جداکننده‌ی معقول بریده می‌شه (نه وسط کلمه) و کلمه‌ی ناقص آخرش حذف می‌شه."""
     t = re.sub(r"\s+", " ", str(t or "")).strip()
-    if len(t) <= n:
-        return t
-    cut = t[:n]
-    i = max(cut.rfind(c) for c in "،,-/؛: ")
-    return (cut[:i] if i >= 60 else cut).rstrip(" ،,-/؛:")
+    if len(t) > n:
+        cut = t[:n]
+        i = max(cut.rfind(c) for c in "،,-/؛: ")
+        t = (cut[:i] if i >= 60 else cut)
+    return strip_dangling(t)
 
 
 def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
@@ -623,6 +672,9 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
     known = names_for(f"{caption} {cover_caption}")
     if known:
         payload["known_names"] = known
+    series = parse_series(cover_caption, caption)
+    if series:
+        payload["series_name"] = series
     seps = pick_separators() if ONVAN_PRO else []
     if ONVAN_PRO:
         payload["title_separators"] = seps
@@ -643,6 +695,8 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
             print("title persian fix failed", str(e)[:80])
         if re.search(r"[A-Za-z]", out["title"]):
             out["title"] = strip_latin(out["title"])
+    if not ONVAN_PRO and not f.get("title"):
+        out["title"] = strip_dangling(out["title"])
     if ONVAN_PRO and not f.get("title"):
         out["title"] = fit_title(out["title"])
         # عنوان پرو باید نزدیک ۱۰۰ باشه و توی همین ران تکراری نباشه؛ حداکثر دو بار از جمینای می‌خوایم بازنویسی کنه
@@ -674,6 +728,10 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
                     tags.append(t)
         except Exception as e:
             print("tags top-up failed", str(e)[:80])
+    if series:
+        tags = put_series_tag(tags, series)
+        if not f.get("title"):
+            out["title"] = put_series_first(out["title"], series, seps)
     out["tags"] = ensure_alt_spelling(tags)
     tags = out["tags"]
     if ONVAN_PRO and not f.get("title"):
