@@ -48,10 +48,11 @@ def find_apk():
 # | tap-xy:x,y | text:متن لاتین | key:ENTER. پیش‌فرض: بازدید همه‌ی تب‌های اپ (شناسایی).
 DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:4;shot:l1;"
                  "tap-d:ورود یا ثبت نام در آپارات;wait:6;shot:l2;dump:l2;"
-                 "type-edit:0:APARAT_USER;wait:1;shot:l3;"
-                 "tap-d:ادامه;wait:5;shot:l4;dump:l4;"
+                 "type-edit:0:LOGIN_USER;wait:1;shot:l3;"
+                 "tap-d:ثبت و ادامه;wait:5;shot:l4;dump:l4;"
+                 "tap-opt:ورود با رمز عبور;wait:3;"
                  "type-edit:0:APARAT_PASS;wait:1;"
-                 "tap-d:ورود|ادامه;wait:10;shot:l5;dump:l5;"
+                 "tap-d:ورود به آپارات;wait:10;shot:l5;dump:l5;"
                  "wait:5;tap-xy:254,202;wait:5;shot:cam;dump:cam;"
                  "tap-d:ویدیو کوتاه;wait:3;shot:short;dump:short")
 
@@ -75,15 +76,29 @@ def esc(text):
     return "".join(out)
 
 
+# هیچ‌وقت روی دکمه‌های درخواست کد نزن (پیامک، ایمیل، تماس): کد واقعی برای صاحب حساب فرستاده می‌شه
+FORBIDDEN = ("دریافت کد", "پیامک", "تماس تلفنی")
+
+
+def bad(n):
+    for x in n.iter():
+        t = (x.attrib.get("text") or "") + " " + (x.attrib.get("content-desc") or "")
+        if any(f in t for f in FORBIDDEN):
+            return True
+    return False
+
+
 def find_node(arg):
     # arg می‌تونه چند گزینه با | باشه؛ اول تطبیق کامل، بعد شامل‌بودن.
-    # بین چند تطبیق، گره‌ی قابل‌لمس (خودش یا والدش) اولویت داره؛ وگرنه آخرین (دکمه‌ها زیر عنوان‌ها هستن)
+    # گره‌های ممنوع کنار گذاشته می‌شن؛ بین بقیه، گره‌ی قابل‌لمس (خودش یا والدش) اولویت داره،
+    # وگرنه آخرین تطبیق (دکمه‌ها زیر عنوان‌ها هستن)
     ui_nodes()  # dump تازه و ذخیره در u.xml
-    parent = {}
     tree = ET.parse("u.xml").getroot()
+    parent = {}
     for p_ in tree.iter():
         for c_ in p_:
             parent[c_] = p_
+
     def clickable(n):
         cur = n
         while cur is not None:
@@ -98,12 +113,12 @@ def find_node(arg):
 
     for alt in [x.strip() for x in arg.split("|") if x.strip()]:
         for exact in (True, False):
-            ms = [n for n in tree.iter("node") if hit(n, alt, exact)]
+            ms = [n for n in tree.iter("node") if hit(n, alt, exact) and not bad(n)]
             if not ms:
                 continue
             for n in ms:
                 c = clickable(n)
-                if c is not None:
+                if c is not None and not bad(c):
                     return c
             return ms[-1]
     return None
@@ -133,12 +148,12 @@ def run_steps(steps):
         elif cmd == "tap-xy":
             x, y = arg.split(",")
             adb("shell", "input", "tap", x.strip(), y.strip())
-        elif cmd == "tap-d":
+        elif cmd in ("tap-d", "tap-opt"):
             n = find_node(arg)
             if n is not None:
                 x, y = center(n.attrib["bounds"])
                 adb("shell", "input", "tap", str(x), str(y))
-            else:
+            elif cmd == "tap-d":
                 say(f"⚠️ «{arg}» توی صفحه پیدا نشد.")
         elif cmd == "type-edit":
             # type-edit:شماره‌ی_فیلد:اسم_متغیر_محیطی  (مقدار هیچ‌جا چاپ نمی‌شه)
