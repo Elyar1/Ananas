@@ -4,7 +4,7 @@ on:
     inputs:
       message_id:
         required: true
-      video_id:
+      video_ids:
         default: ""
       publish:
         default: "0"
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -37,11 +37,14 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
-      - name: Download test video from Telegram
-        if: ${{ inputs.video_id != '' }}
-        run: python tg_fetch.py "$VIDEO_ID"
+      - name: Download videos from Telegram
+        if: ${{ inputs.video_ids != '' }}
+        run: |
+          for id in $(echo "$VIDEO_IDS" | tr ',' ' '); do
+            python tg_fetch.py "$id" || echo "download failed"
+          done
         env:
-          VIDEO_ID: ${{ inputs.video_id }}
+          VIDEO_IDS: ${{ inputs.video_ids }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -56,7 +59,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           MSG_ID: ${{ inputs.message_id }}
-          VIDEO_ID: ${{ inputs.video_id }}
+          VIDEO_IDS: ${{ inputs.video_ids }}
           PUBLISH: ${{ inputs.publish }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
