@@ -2,6 +2,9 @@
 # ریپو پابلیکه: توی لاگ فقط اسم مرحله چاپ می‌شه، نه محتوای صفحه یا خروجی adb.
 import os, re, sys, glob, time, base64, hashlib, shutil, zipfile, subprocess, requests
 import xml.etree.ElementTree as ET
+import functools
+
+print = functools.partial(print, flush=True)
 
 TOKEN = os.environ["TG_BOT_TOKEN"]
 OWNER = os.environ["TG_OWNER_ID"]
@@ -15,6 +18,22 @@ def say(text):
         requests.post(f"{API}/sendMessage", data={"chat_id": OWNER, "text": text[:4000]}, timeout=30)
     except Exception:
         print("notify failed")
+
+
+STATUS = {"id": None}
+
+
+def progress(text):
+    # یک پیام وضعیت که جاش ویرایش می‌شه (پیام تازه نمی‌سازه)
+    try:
+        if STATUS["id"] is None:
+            r = requests.post(f"{API}/sendMessage", data={"chat_id": OWNER, "text": text[:4000]}, timeout=30)
+            STATUS["id"] = r.json()["result"]["message_id"]
+        else:
+            requests.post(f"{API}/editMessageText",
+                          data={"chat_id": OWNER, "message_id": STATUS["id"], "text": text[:4000]}, timeout=30)
+    except Exception:
+        print("progress failed")
 
 
 # حالت ساکت: فقط یک پیام خلاصه + یک اسکرین‌شات پایانی. با DEBUG=1 همه‌ی مرحله‌ها هم می‌رسن.
@@ -41,13 +60,22 @@ def send_file(path, kind, caption=""):
 
 
 def adb(*args, timeout=120):
-    r = subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout)
+    # تایم‌اوت adb نباید کل اجرا رو بکشه (شبیه‌ساز زیر بار گاهی دیر جواب می‌ده)
+    try:
+        r = subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print("adb timeout:", args[:2])
+        return 124, "adb timeout"
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
 
 
 def shot(name, caption):
-    with open(name, "wb") as fh:
-        subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=fh, timeout=60)
+    try:
+        with open(name, "wb") as fh:
+            subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=fh, timeout=60)
+    except subprocess.TimeoutExpired:
+        print("screencap timeout")
+        return
     send_file(name, "Photo", caption)
 
 
@@ -432,11 +460,13 @@ def main():
         print("stage: login")
         run_steps(LOGIN_STEPS)
         kbd_setup()
+        progress(f"🔐 لاگین انجام شد؛ شروع آپلود {len(files) if publish else 1} شورتس…")
         done = 0
         work = list(enumerate(files)) if publish else list(enumerate(files))[:1]  # آزمایش بدون انتشار: فقط اولی
         for n, (i, path) in enumerate(work, 1):
             tag = f"{n}/{len(work)}"
             print("stage: video", tag)
+            progress(f"⏳ شورتس {tag} در حال آپلود…" + ("\n" + "\n".join(NOTES) if NOTES else ""))
             if not path:
                 note(f"⚠️ {tag}: فایل ویدیو دانلود نشده بود")
                 continue
@@ -466,7 +496,7 @@ def main():
         if publish:
             shot("final.png", f"{done} از {len(work)} شورتس آپلود شد")
 
-    _, log = adb("logcat", "-d", "-t", "3000")
+    _, log = adb("logcat", "-b", "crash", "-d", "-t", "300", timeout=30)
     lines = log.splitlines()
     bad = []
     for i, l in enumerate(lines):
@@ -487,5 +517,5 @@ except SystemExit:
     raise
 except Exception as e:
     print("stage failed:", type(e).__name__)
-    say(f"❌ خطا توی emu_test.py: {type(e).__name__}: {str(e)[:300]}")
+    say("\n".join([f"❌ خطا توی emu_test.py: {type(e).__name__}: {str(e)[:300]}"] + NOTES))
     sys.exit(1)
