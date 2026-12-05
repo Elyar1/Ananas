@@ -17,8 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 30, target: google_apis_playstore }
-          - { api: 33, target: google_apis_playstore }
           - { api: 34, target: google_apis_playstore }
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +45,8 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
           IMG: ${{ matrix.target }} API ${{ matrix.api }}
+          APARAT_USER: ${{ secrets.APARAT_USER }}
+          APARAT_PASS: ${{ secrets.APARAT_PASS }}
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
