@@ -17,6 +17,20 @@ def say(text):
         print("notify failed")
 
 
+# حالت ساکت: فقط یک پیام خلاصه + یک اسکرین‌شات پایانی. با DEBUG=1 همه‌ی مرحله‌ها هم می‌رسن.
+DEBUG = os.environ.get("DEBUG") == "1"
+NOTES = []
+
+
+def note(t):
+    NOTES.append(t)
+
+
+def say_dbg(t):
+    if DEBUG:
+        say(t)
+
+
 def send_file(path, kind, caption=""):
     try:
         with open(path, "rb") as fh:
@@ -46,21 +60,22 @@ def find_apk():
 
 # گام‌های کنترل از راه دور (جداشده با ;): wait:N | shot:اسم | dump:اسم | back | tap-d:متن یا توضیح دسترس‌پذیری
 # | tap-xy:x,y | text:متن لاتین | key:ENTER. پیش‌فرض: بازدید همه‌ی تب‌های اپ (شناسایی).
-DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:4;shot:l1;"
-                 "tap-d:ورود یا ثبت نام در آپارات;wait:6;shot:l2;"
+DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:4;"
+                 "tap-d:ورود یا ثبت نام در آپارات;wait:6;"
                  "type-edit:0:LOGIN_USER;wait:1;"
-                 "tap-d:ثبت و ادامه;wait:5;shot:l4;"
+                 "tap-d:ثبت و ادامه;wait:5;"
                  "tap-opt:ورود با رمز عبور;wait:3;"
                  "type-edit:0:APARAT_PASS;wait:1;"
-                 "tap-d:ورود به آپارات;wait:10;shot:l5;"
-                 "wait:5;tap-xy:254,202;wait:5;shot:cam;"
+                 "tap-d:ورود به آپارات;wait:10;"
+                 "wait:5;tap-xy:254,202;wait:5;"
                  "tap-opt:ویدیو کوتاه;tap-xy:554,2240;wait:4;"
-                 "tap-xy:926,1980;wait:6;shot:gal;"
-                 "tap-first-video;wait:6;shot:p1;"
-                 "tap-d:افزودن جزییات;wait:5;shot:d0;dump:d0;"
+                 "tap-xy:926,1980;wait:6;"
+                 "tap-first-video;wait:6;"
+                 "tap-d:افزودن جزییات;wait:5;"
                  "kbd-setup;wait:2;"
-                 "type-edit:0:SHORTS_CAPTION;wait:2;shot:d1;dump:d1;"
-                 "tap-pub:انتشار ویدیو;wait:20;shot:done1;wait:40;shot:done2;dump:done2")
+                 "type-edit:0:SHORTS_CAPTION;wait:2;shotf:before;"
+                 "tap-pub:انتشار ویدیو;"
+                 "pub?wait:90;pub?shotf:after")
 
 
 def ui_nodes():
@@ -149,20 +164,36 @@ SHORTS_CAPTION = os.environ.get("SHORTS_CAPTION") or "جهت دیدن ویدیو
 ADBKB_URL = os.environ.get("ADBKB_URL", "https://github.com/senzhk/ADBKeyBoard/raw/master/ADBKeyboard.apk")
 
 
+IME = "com.android.adbkeyboard/.AdbIME"
+
+
 def kbd_setup():
-    # کیبورد ADB فقط بعد از لاگین نصب می‌شه؛ هش فایل رو می‌فرستم تا بعداً ثابتش کنیم
+    # کیبورد ADB فقط بعد از لاگین نصب می‌شه
     try:
         r = requests.get(ADBKB_URL, timeout=90)
         r.raise_for_status()
         open("adbkb.apk", "wb").write(r.content)
     except Exception as e:
-        say(f"⚠️ دانلود کیبورد ADB ناموفق بود ({type(e).__name__}). متن فارسی تایپ نمی‌شه.")
+        note(f"⚠️ دانلود کیبورد ADB ناموفق ({type(e).__name__})")
         return
-    digest = hashlib.sha256(r.content).hexdigest()
+    say_dbg("sha256 کیبورد ADB: " + hashlib.sha256(r.content).hexdigest())
     code, out = adb("install", "-r", "adbkb.apk", timeout=120)
-    adb("shell", "ime", "enable", "com.android.adbkeyboard/.AdbIME")
-    _, ime = adb("shell", "ime", "set", "com.android.adbkeyboard/.AdbIME")
-    say(f"⌨️ کیبورد ADB: نصب {'ok' if code == 0 else 'ناموفق'}، {ime[:80]}\nsha256: {digest}")
+    time.sleep(4)  # بعد از نصب، سیستم باید کیبورد رو بشناسه
+    _, o1 = adb("shell", "ime", "enable", IME)
+    _, o2 = adb("shell", "ime", "set", IME)
+    _, lst = adb("shell", "ime", "list", "-s")
+    if IME not in lst:
+        # راه قدیمی: مستقیم از تنظیمات امن
+        _, cur = adb("shell", "settings", "get", "secure", "enabled_input_methods")
+        cur = cur.strip()
+        new = (cur + ":" if cur and cur != "null" else "") + IME
+        adb("shell", "settings", "put", "secure", "enabled_input_methods", new)
+        adb("shell", "settings", "put", "secure", "default_input_method", IME)
+        _, lst = adb("shell", "ime", "list", "-s")
+    if IME in lst:
+        note("⌨️ کیبورد ADB فعال شد")
+    else:
+        note(f"⚠️ کیبورد ADB فعال نشد (نصب {'ok' if code == 0 else 'ناموفق'}): {(o1 + ' | ' + o2)[:150]}")
 
 
 def field_text():
@@ -181,21 +212,30 @@ def type_unicode(val):
     time.sleep(2)
     if norm(val) in field_text():
         return "کلیپ‌بورد"
-    say(f"⚠️ تایپ فارسی جواب نداد. خروجی cmd clipboard: {out[:160]}")
+    note(f"⚠️ تایپ فارسی جواب نداد؛ کلیپ‌بورد هم نه ({out[:60]})")
     return None
 
 
 def run_steps(steps):
     for raw in [x.strip() for x in steps.split(";") if x.strip()]:
+        if raw.startswith("pub?"):
+            # فقط وقتی انتشار واقعی (PUBLISH=1) فعاله اجرا می‌شه
+            if os.environ.get("PUBLISH") != "1":
+                continue
+            raw = raw[4:]
         cmd, _, arg = raw.partition(":")
         print("step:", cmd)
         if cmd == "wait":
             time.sleep(float(arg or 2))
         elif cmd == "shot":
+            if DEBUG:
+                shot(f"x_{arg}.png", arg)
+        elif cmd == "shotf":
             shot(f"x_{arg}.png", arg)
         elif cmd == "dump":
-            ui_nodes()
-            send_file("u.xml", "Document", f"dump: {arg}")
+            if DEBUG:
+                ui_nodes()
+                send_file("u.xml", "Document", f"dump: {arg}")
         elif cmd == "back":
             adb("shell", "input", "keyevent", "KEYCODE_BACK")
         elif cmd == "key":
@@ -209,14 +249,14 @@ def run_steps(steps):
                 x, y = center(n.attrib["bounds"])
                 adb("shell", "input", "tap", str(x), str(y))
             elif cmd == "tap-d":
-                say(f"⚠️ «{arg}» توی صفحه پیدا نشد.")
+                note(f"⚠️ «{arg}» توی صفحه پیدا نشد")
         elif cmd == "type-edit":
             # type-edit:شماره‌ی_فیلد:اسم_متغیر_محیطی  (مقدار هیچ‌جا چاپ نمی‌شه)
             idx, _, var = arg.partition(":")
             val = os.environ.get(var, "")
             edits = [n for n in ui_nodes() if n.attrib.get("class", "").endswith("EditText")]
             if not val or len(edits) <= int(idx):
-                say(f"⚠️ فیلد متنی {idx} یا مقدار {var} پیدا نشد (فیلدهای صفحه: {len(edits)}).")
+                note(f"⚠️ فیلد متنی {idx} یا مقدار {var} پیدا نشد (فیلدها: {len(edits)})")
                 continue
             x, y = center(edits[int(idx)].attrib["bounds"])
             adb("shell", "input", "tap", str(x), str(y))
@@ -227,7 +267,7 @@ def run_steps(steps):
                 # input text فقط ASCII می‌فهمه؛ برای فارسی type_unicode
                 how = type_unicode(val)
                 if how:
-                    say(f"✍️ توضیحات فارسی تایپ شد (روش: {how}).")
+                    note(f"✍️ توضیحات فارسی تایپ شد ({how})")
         elif cmd == "kbd-setup":
             kbd_setup()
         elif cmd == "tap-pub":
@@ -237,9 +277,9 @@ def run_steps(steps):
                     x, y = center(n.attrib["bounds"])
                     adb("shell", "input", "tap", str(x), str(y))
                 else:
-                    say(f"⚠️ «{arg}» توی صفحه پیدا نشد.")
+                    note(f"⚠️ «{arg}» توی صفحه پیدا نشد")
             else:
-                say("آزمایش بدون انتشار: دکمه‌ی انتشار زده نشد. برای انتشار واقعی ویدیو رو با کپشن emupub بفرست.")
+                note("آزمایش بدون انتشار: دکمه‌ی انتشار زده نشد. برای انتشار واقعی، ویدیو رو با کپشن emupub بفرست.")
         elif cmd == "tap-first-video":
             # گالری اپ: سلول‌های قابل‌لمس تقریباً مربعی زیر هدر؛ اولی = بالاترین و راست‌ترین (راست‌به‌چپ)
             cells = []
@@ -254,11 +294,11 @@ def run_steps(steps):
                 a = cells[0][2]
                 adb("shell", "input", "tap", str((a[0] + a[2]) // 2), str((a[1] + a[3]) // 2))
             else:
-                say("⚠️ ویدیویی توی گالری اپ پیدا نشد.")
+                note("⚠️ ویدیویی توی گالری اپ پیدا نشد")
         elif cmd == "text":
             adb("shell", "input", "text", arg.replace(" ", "%s"))
         else:
-            say(f"⚠️ گام ناشناخته: {raw}")
+            note(f"⚠️ گام ناشناخته: {raw}")
 
 
 def main():
@@ -270,7 +310,7 @@ def main():
         say("❌ فایل APK دانلود نشد (dl_* پیدا نشد).")
         sys.exit(1)
     size_mb = round(os.path.getsize(src) / 1048576, 1)
-    say(f"🧪 شبیه‌ساز بالا اومد ({os.environ.get('IMG', '?')}).\nاندروید {rel}، ABI شبیه‌ساز: {abis}\nفایل: {os.path.basename(src)} ({size_mb} MB)")
+    say_dbg(f"🧪 شبیه‌ساز بالا اومد ({os.environ.get('IMG', '?')}).\nاندروید {rel}، ABI شبیه‌ساز: {abis}\nفایل: {os.path.basename(src)} ({size_mb} MB)")
 
     # تک‌APK یا بسته‌ی چندتکه (apks/xapk/apkm: زیپ شامل چند apk)
     apks = [src]
@@ -303,7 +343,7 @@ def main():
     if code != 0 or "Success" not in out:
         say("❌ نصب ناموفق بود:\n" + out[-600:])
         sys.exit(1)
-    say(f"✅ نصب شد ({len(apks)} فایل).")
+    say_dbg(f"✅ نصب شد ({len(apks)} فایل).")
     # مخاطبین لازم نیست؛ -g همه‌ی مجوزها رو داده بود
     adb("shell", "pm", "revoke", PKG, "android.permission.READ_CONTACTS")
 
@@ -319,24 +359,16 @@ def main():
                 "--method", "scan_volume", "--arg", "external_primary")
             time.sleep(5)
             _, ls = adb("shell", "ls", "-l", "/sdcard/Movies/short1.mp4")
-            say(f"🎞 ویدیو توی گالری شبیه‌ساز گذاشته شد (کد {code}): {ls[-120:]}")
+            say_dbg(f"🎞 ویدیو توی گالری شبیه‌ساز گذاشته شد (کد {code}): {ls[-120:]}")
         else:
-            say("⚠️ فایل ویدیوی آزمایش دانلود نشده بود.")
+            note("⚠️ فایل ویدیو دانلود نشده بود")
 
     print("stage: launch")
     adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
-    time.sleep(20)
-    _, pid = adb("shell", "pidof", PKG)
-    shot("s1.png", "۲۰ ثانیه بعد از باز کردن اپ" + ("" if pid else " (پروسه‌ی اپ زنده نیست!)"))
-    time.sleep(40)
+    time.sleep(30)
     _, pid2 = adb("shell", "pidof", PKG)
-    shot("s2.png", "۶۰ ثانیه بعد" + ("" if pid2 else " (پروسه‌ی اپ زنده نیست!)"))
-
-    print("stage: dump")
-    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-    adb("pull", "/sdcard/ui.xml", "ui.xml")
-    if os.path.exists("ui.xml"):
-        send_file("ui.xml", "Document", "ساختار صفحه (uiautomator)؛ برای نوشتن مرحله‌ی لاگین لازمه")
+    if not pid2:
+        note("⚠️ پروسه‌ی اپ بعد از ۳۰ ثانیه زنده نبود")
 
     os.environ["SHORTS_CAPTION"] = SHORTS_CAPTION
     run_steps(os.environ.get("STEPS") or DEFAULT_STEPS)
@@ -349,8 +381,10 @@ def main():
             bad = lines[i:i + 14]  # آخرین کرش با ردپا
         elif not bad and any(k in l for k in ("UnsatisfiedLinkError", "SIGSEGV")):
             bad = lines[i:i + 6]
-    say(("⚠️ خطاهای logcat:\n" + "\n".join(x[-170:] for x in bad)) if bad else "logcat: خطای کرش واضحی نبود.")
-    say(f"پایان آزمایش. اپ بعد از ۶۰ ثانیه {'زنده بود' if pid2 else 'مرده بود'}.")
+    lines_out = ["پایان آزمایش."] + NOTES
+    if bad:
+        lines_out.append("⚠️ کرش اپ:\n" + "\n".join(x[-170:] for x in bad))
+    say("\n".join(lines_out))
     print("stage: done")
 
 
