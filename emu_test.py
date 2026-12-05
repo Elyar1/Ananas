@@ -1,6 +1,6 @@
 # آزمایش اجرای اپ آپارات توی شبیه‌ساز اندروید (مرحله‌ی ۱ و ۲). خروجی‌ها فقط به تلگرامِ مالک می‌رن.
 # ریپو پابلیکه: توی لاگ فقط اسم مرحله چاپ می‌شه، نه محتوای صفحه یا خروجی adb.
-import os, sys, glob, time, zipfile, subprocess, requests
+import os, sys, glob, time, shutil, zipfile, subprocess, requests
 
 TOKEN = os.environ["TG_BOT_TOKEN"]
 OWNER = os.environ["TG_OWNER_ID"]
@@ -59,7 +59,11 @@ def main():
     try:
         with zipfile.ZipFile(src) as z:
             names = z.namelist()
-            if "AndroidManifest.xml" not in names:
+            if "AndroidManifest.xml" in names:
+                # tg_fetch ممکنه پسوند .bin بده؛ adb فقط فایل با پسوند .apk رو نصب می‌کنه
+                shutil.copy(src, "app.apk")
+                apks = ["app.apk"]
+            else:
                 os.makedirs("splits", exist_ok=True)
                 apks = []
                 for n in names:
