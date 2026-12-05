@@ -52,7 +52,7 @@ def main():
         say("❌ فایل APK دانلود نشد (dl_* پیدا نشد).")
         sys.exit(1)
     size_mb = round(os.path.getsize(src) / 1048576, 1)
-    say(f"🧪 شبیه‌ساز بالا اومد.\nاندروید {rel}، ABI شبیه‌ساز: {abis}\nفایل: {os.path.basename(src)} ({size_mb} MB)")
+    say(f"🧪 شبیه‌ساز بالا اومد ({os.environ.get('IMG', '?')}).\nاندروید {rel}، ABI شبیه‌ساز: {abis}\nفایل: {os.path.basename(src)} ({size_mb} MB)")
 
     # تک‌APK یا بسته‌ی چندتکه (apks/xapk/apkm: زیپ شامل چند apk)
     apks = [src]
