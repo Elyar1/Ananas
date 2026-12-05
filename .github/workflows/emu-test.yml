@@ -6,6 +6,8 @@ on:
         required: true
       video_id:
         default: ""
+      publish:
+        default: "0"
 permissions:
   contents: read
 concurrency:
@@ -55,6 +57,7 @@ jobs:
         env:
           MSG_ID: ${{ inputs.message_id }}
           VIDEO_ID: ${{ inputs.video_id }}
+          PUBLISH: ${{ inputs.publish }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
           IMG: ${{ matrix.target }} API ${{ matrix.api }}
