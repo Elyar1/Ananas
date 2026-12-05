@@ -60,22 +60,23 @@ def find_apk():
 
 # گام‌های کنترل از راه دور (جداشده با ;): wait:N | shot:اسم | dump:اسم | back | tap-d:متن یا توضیح دسترس‌پذیری
 # | tap-xy:x,y | text:متن لاتین | key:ENTER. پیش‌فرض: بازدید همه‌ی تب‌های اپ (شناسایی).
-DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:4;"
-                 "tap-d:ورود یا ثبت نام در آپارات;wait:6;"
-                 "type-edit:0:LOGIN_USER;wait:1;"
-                 "tap-d:ثبت و ادامه;wait:5;"
-                 "tap-opt:ورود با رمز عبور;wait:3;"
-                 "type-edit:0:APARAT_PASS;wait:1;"
-                 "tap-d:ورود به آپارات;wait:10;"
-                 "wait:5;tap-xy:254,202;wait:5;"
-                 "tap-opt:ویدیو کوتاه;tap-xy:554,2240;wait:4;"
-                 "tap-xy:926,1980;wait:6;"
-                 "tap-first-video;wait:6;"
-                 "tap-d:افزودن جزییات;wait:5;"
-                 "kbd-setup;wait:2;"
-                 "type-edit:0:SHORTS_CAPTION;wait:2;shotf:before;"
-                 "tap-pub:انتشار ویدیو;"
-                 "pub?wait:90;pub?shotf:after")
+# لاگین یک بار برای کل دسته
+LOGIN_STEPS = ("wait:3;tap-xy:254,202;wait:4;"
+               "tap-d:ورود یا ثبت نام در آپارات;wait:6;"
+               "type-edit:0:LOGIN_USER;wait:1;"
+               "tap-d:ثبت و ادامه;wait:5;"
+               "tap-opt:ورود با رمز عبور;wait:3;"
+               "type-edit:0:APARAT_PASS;wait:1;"
+               "tap-d:ورود به آپارات;wait:10")
+# مسیر یک شورتس؛ ویدیو قبلاً تنها توی گالری شبیه‌ساز گذاشته شده
+VIDEO_STEPS = ("tap-opt:خانه;wait:3;tap-xy:254,202;wait:5;"
+               "tap-opt:ویدیو کوتاه;tap-xy:554,2240;wait:4;"
+               "tap-xy:926,1980;wait:6;"
+               "tap-first-video;wait:6;"
+               "tap-d:افزودن جزییات;wait:5;"
+               "type-edit:0:SHORTS_CAPTION;wait:2;"
+               "dry?shotf:before;"
+               "tap-pub:انتشار ویدیو;wait:4")
 
 
 def ui_nodes():
@@ -223,6 +224,11 @@ def run_steps(steps):
             if os.environ.get("PUBLISH") != "1":
                 continue
             raw = raw[4:]
+        elif raw.startswith("dry?"):
+            # فقط توی آزمایش بدون انتشار
+            if os.environ.get("PUBLISH") == "1":
+                continue
+            raw = raw[4:]
         cmd, _, arg = raw.partition(":")
         print("step:", cmd)
         if cmd == "wait":
@@ -301,6 +307,64 @@ def run_steps(steps):
             note(f"⚠️ گام ناشناخته: {raw}")
 
 
+def tx_total():
+    # مجموع بایت‌های ارسالی همه‌ی رابط‌های شبکه‌ی شبیه‌ساز (غیر از lo)
+    _, t = adb("shell", "cat", "/proc/net/dev")
+    total = 0
+    for line in t.splitlines()[2:]:
+        name, _, rest = line.partition(":")
+        f = rest.split()
+        if name.strip() == "lo" or len(f) < 9:
+            continue
+        try:
+            total += int(f[8])
+        except ValueError:
+            pass
+    return total
+
+
+def wait_upload(size):
+    # آپلود توی پس‌زمینه‌ی اپ انجام می‌شه؛ تا وقتی شبکه شلوغ نیست تمام نشده فرض می‌کنیم.
+    # تمام‌شدن = حداقل ۷۰٪ حجم فایل فرستاده شده و سه بازه‌ی ۱۰ ثانیه‌ای پشت هم تقریباً بی‌ترافیک.
+    timeout = max(420, (size / 1048576) * 25)
+    t0 = time.time()
+    base = last = tx_total()
+    quiet = 0
+    sent = 0
+    while time.time() - t0 < timeout:
+        time.sleep(10)
+        cur = tx_total()
+        sent, delta, last = cur - base, cur - last, cur
+        if sent >= 0.7 * size and delta < 60000 and time.time() - t0 >= 40:
+            quiet += 1
+        else:
+            quiet = 0
+        if quiet >= 3:
+            return True, sent
+    return False, sent
+
+
+def push_video(path, idx):
+    # همیشه فقط یک ویدیو توی گالری: قبلی پاک می‌شه، تازه با زمان همین لحظه گذاشته می‌شه، گالری دوباره اسکن می‌شه
+    adb("shell", "rm", "-f", "/sdcard/Movies/short*.mp4")
+    adb("shell", "mkdir", "-p", "/sdcard/Movies")
+    dst = f"/sdcard/Movies/short{idx}.mp4"
+    code, _ = adb("push", path, dst, timeout=600)
+    adb("shell", "touch", dst)
+    adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://" + dst)
+    adb("shell", "content", "call", "--uri", "content://media/external/file",
+        "--method", "scan_volume", "--arg", "external_primary")
+    time.sleep(5)
+    return code == 0
+
+
+def relaunch():
+    adb("shell", "am", "force-stop", PKG)
+    time.sleep(2)
+    adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
+    time.sleep(25)
+
+
 def main():
     print("stage: start")
     _, abis = adb("shell", "getprop", "ro.product.cpu.abilist")
@@ -347,21 +411,11 @@ def main():
     # مخاطبین لازم نیست؛ -g همه‌ی مجوزها رو داده بود
     adb("shell", "pm", "revoke", PKG, "android.permission.READ_CONTACTS")
 
-    vid = os.environ.get("VIDEO_ID", "").strip()
-    if vid:
-        cands = [p for p in glob.glob(f"dl_{vid}*") if not p.endswith(".json")]
-        if cands:
-            adb("shell", "mkdir", "-p", "/sdcard/Movies")
-            code, out = adb("push", cands[0], "/sdcard/Movies/short1.mp4", timeout=300)
-            adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-                "-d", "file:///sdcard/Movies/short1.mp4")
-            adb("shell", "content", "call", "--uri", "content://media/external/file",
-                "--method", "scan_volume", "--arg", "external_primary")
-            time.sleep(5)
-            _, ls = adb("shell", "ls", "-l", "/sdcard/Movies/short1.mp4")
-            say_dbg(f"🎞 ویدیو توی گالری شبیه‌ساز گذاشته شد (کد {code}): {ls[-120:]}")
-        else:
-            note("⚠️ فایل ویدیو دانلود نشده بود")
+    ids = [x.strip() for x in (os.environ.get("VIDEO_IDS") or os.environ.get("VIDEO_ID") or "").split(",") if x.strip()]
+    files = []
+    for vid in ids:
+        c = [p for p in glob.glob(f"dl_{vid}*") if not p.endswith(".json")]
+        files.append(c[0] if c else None)
 
     print("stage: launch")
     adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
@@ -371,7 +425,46 @@ def main():
         note("⚠️ پروسه‌ی اپ بعد از ۳۰ ثانیه زنده نبود")
 
     os.environ["SHORTS_CAPTION"] = SHORTS_CAPTION
-    run_steps(os.environ.get("STEPS") or DEFAULT_STEPS)
+    if os.environ.get("STEPS"):
+        run_steps(os.environ["STEPS"])  # حالت عیب‌یابی: فقط همین گام‌ها
+    else:
+        publish = os.environ.get("PUBLISH") == "1"
+        print("stage: login")
+        run_steps(LOGIN_STEPS)
+        kbd_setup()
+        done = 0
+        work = list(enumerate(files)) if publish else list(enumerate(files))[:1]  # آزمایش بدون انتشار: فقط اولی
+        for n, (i, path) in enumerate(work, 1):
+            tag = f"{n}/{len(work)}"
+            print("stage: video", tag)
+            if not path:
+                note(f"⚠️ {tag}: فایل ویدیو دانلود نشده بود")
+                continue
+            try:
+                if n > 1:
+                    relaunch()
+                if not push_video(path, i):
+                    note(f"⚠️ {tag}: گذاشتن ویدیو توی شبیه‌ساز ناموفق بود")
+                    continue
+                size = os.path.getsize(path)
+                run_steps(VIDEO_STEPS)
+                if publish:
+                    if any("انتشار ویدیو" in norm(x.attrib.get("text")) for x in ui_nodes()):
+                        note(f"⚠️ {tag}: دکمه‌ی انتشار هنوز روی صفحه است؛ انتشار انجام نشد")
+                        continue
+                    ok, sent = wait_upload(size)
+                    mb = round(sent / 1048576, 1)
+                    note(f"✅ {tag}: آپلود تموم شد ({mb} MB فرستاده شد)" if ok else f"⚠️ {tag}: تا زمان مجاز آپلود تموم نشد ({mb} MB فرستاده شد)")
+                    done += 1 if ok else 0
+            except Exception as e:
+                note(f"⚠️ {tag}: خطا ({type(e).__name__})")
+            finally:
+                try:
+                    os.remove(path)  # جای دیسک
+                except OSError:
+                    pass
+        if publish:
+            shot("final.png", f"{done} از {len(work)} شورتس آپلود شد")
 
     _, log = adb("logcat", "-d", "-t", "3000")
     lines = log.splitlines()
@@ -381,7 +474,7 @@ def main():
             bad = lines[i:i + 14]  # آخرین کرش با ردپا
         elif not bad and any(k in l for k in ("UnsatisfiedLinkError", "SIGSEGV")):
             bad = lines[i:i + 6]
-    lines_out = ["پایان آزمایش."] + NOTES
+    lines_out = ["پایان."] + NOTES
     if bad:
         lines_out.append("⚠️ کرش اپ:\n" + "\n".join(x[-170:] for x in bad))
     say("\n".join(lines_out))
