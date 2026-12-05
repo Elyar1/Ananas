@@ -13,6 +13,13 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 30, target: google_apis_playstore }
+          - { api: 33, target: google_apis_playstore }
+          - { api: 34, target: google_apis_playstore }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,9 +46,10 @@ jobs:
           MSG_ID: ${{ inputs.message_id }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
+          IMG: ${{ matrix.target }} API ${{ matrix.api }}
         with:
-          api-level: 33
-          target: google_apis
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
           arch: x86_64
           profile: pixel_6
           disable-animations: true
