@@ -46,13 +46,13 @@ def find_apk():
 
 # گام‌های کنترل از راه دور (جداشده با ;): wait:N | shot:اسم | dump:اسم | back | tap-d:متن یا توضیح دسترس‌پذیری
 # | tap-xy:x,y | text:متن لاتین | key:ENTER. پیش‌فرض: بازدید همه‌ی تب‌های اپ (شناسایی).
-DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:5;shot:l1;dump:l1;"
-                 "type-edit:0:APARAT_USER;wait:1;shot:l2;"
-                 "tap-d:ادامه|ورود|تأیید;wait:5;shot:l3;dump:l3;"
+DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:4;shot:l1;"
+                 "tap-d:ورود یا ثبت نام در آپارات;wait:6;shot:l2;dump:l2;"
+                 "type-edit:0:APARAT_USER;wait:1;shot:l3;"
+                 "tap-d:ادامه;wait:5;shot:l4;dump:l4;"
                  "type-edit:0:APARAT_PASS;wait:1;"
-                 "tap-d:ورود|ادامه|تأیید;wait:10;shot:l4;dump:l4;"
-                 "wait:5;shot:l5;"
-                 "tap-xy:254,202;wait:5;shot:cam;dump:cam;"
+                 "tap-d:ورود|ادامه;wait:10;shot:l5;dump:l5;"
+                 "wait:5;tap-xy:254,202;wait:5;shot:cam;dump:cam;"
                  "tap-d:ویدیو کوتاه;wait:3;shot:short;dump:short")
 
 
@@ -76,15 +76,36 @@ def esc(text):
 
 
 def find_node(arg):
-    # arg می‌تونه چند گزینه با | باشه؛ اول تطبیق کامل، بعد شامل‌بودن
-    nodes = ui_nodes()
+    # arg می‌تونه چند گزینه با | باشه؛ اول تطبیق کامل، بعد شامل‌بودن.
+    # بین چند تطبیق، گره‌ی قابل‌لمس (خودش یا والدش) اولویت داره؛ وگرنه آخرین (دکمه‌ها زیر عنوان‌ها هستن)
+    ui_nodes()  # dump تازه و ذخیره در u.xml
+    parent = {}
+    tree = ET.parse("u.xml").getroot()
+    for p_ in tree.iter():
+        for c_ in p_:
+            parent[c_] = p_
+    def clickable(n):
+        cur = n
+        while cur is not None:
+            if cur.attrib.get("clickable") == "true":
+                return cur
+            cur = parent.get(cur)
+        return None
+
+    def hit(n, alt, exact):
+        t, d = n.attrib.get("text") or "", n.attrib.get("content-desc") or ""
+        return alt in (t, d) if exact else (alt in t or alt in d)
+
     for alt in [x.strip() for x in arg.split("|") if x.strip()]:
-        for n in nodes:
-            if alt in (n.attrib.get("content-desc"), n.attrib.get("text")):
-                return n
-        for n in nodes:
-            if alt in (n.attrib.get("content-desc") or "") or alt in (n.attrib.get("text") or ""):
-                return n
+        for exact in (True, False):
+            ms = [n for n in tree.iter("node") if hit(n, alt, exact)]
+            if not ms:
+                continue
+            for n in ms:
+                c = clickable(n)
+                if c is not None:
+                    return c
+            return ms[-1]
     return None
 
 
