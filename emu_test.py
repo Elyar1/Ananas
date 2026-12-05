@@ -52,9 +52,10 @@ DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:4;shot:l1;"
                  "tap-d:ثبت و ادامه;wait:5;shot:l4;dump:l4;"
                  "tap-opt:ورود با رمز عبور;wait:3;"
                  "type-edit:0:APARAT_PASS;wait:1;"
-                 "tap-d:ورود به آپارات;wait:10;shot:l5;dump:l5;"
-                 "wait:5;tap-xy:254,202;wait:5;shot:cam;dump:cam;"
-                 "tap-d:ویدیو کوتاه;wait:3;shot:short;dump:short")
+                 "tap-d:ورود به آپارات;wait:10;shot:l5;"
+                 "wait:5;tap-xy:254,202;wait:5;shot:cam;"
+                 "tap-opt:ویدیو کوتاه;tap-xy:554,2240;wait:4;shot:short;dump:short;"
+                 "tap-xy:926,1980;wait:6;shot:gal;dump:gal")
 
 
 def ui_nodes():
@@ -78,6 +79,12 @@ def esc(text):
 
 # هیچ‌وقت روی دکمه‌های درخواست کد نزن (پیامک، ایمیل، تماس): کد واقعی برای صاحب حساب فرستاده می‌شه
 FORBIDDEN = ("دریافت کد", "پیامک", "تماس تلفنی")
+
+
+def norm(t):
+    # ک/ك و ی/ي عربی و فارسی، نیم‌فاصله و فاصله‌ی اضافه رو یکسان می‌کنه
+    t = (t or "").replace("ك", "ک").replace("ي", "ی").replace("\u200c", " ")
+    return " ".join(t.split())
 
 
 def bad(n):
@@ -108,7 +115,8 @@ def find_node(arg):
         return None
 
     def hit(n, alt, exact):
-        t, d = n.attrib.get("text") or "", n.attrib.get("content-desc") or ""
+        t, d = norm(n.attrib.get("text")), norm(n.attrib.get("content-desc"))
+        alt = norm(alt)
         return alt in (t, d) if exact else (alt in t or alt in d)
 
     for alt in [x.strip() for x in arg.split("|") if x.strip()]:
@@ -219,6 +227,22 @@ def main():
     # مخاطبین لازم نیست؛ -g همه‌ی مجوزها رو داده بود
     adb("shell", "pm", "revoke", PKG, "android.permission.READ_CONTACTS")
 
+    vid = os.environ.get("VIDEO_ID", "").strip()
+    if vid:
+        cands = [p for p in glob.glob(f"dl_{vid}*") if not p.endswith(".json")]
+        if cands:
+            adb("shell", "mkdir", "-p", "/sdcard/Movies")
+            code, out = adb("push", cands[0], "/sdcard/Movies/short1.mp4", timeout=300)
+            adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                "-d", "file:///sdcard/Movies/short1.mp4")
+            adb("shell", "content", "call", "--uri", "content://media/external/file",
+                "--method", "scan_volume", "--arg", "external_primary")
+            time.sleep(5)
+            _, ls = adb("shell", "ls", "-l", "/sdcard/Movies/short1.mp4")
+            say(f"🎞 ویدیو توی گالری شبیه‌ساز گذاشته شد (کد {code}): {ls[-120:]}")
+        else:
+            say("⚠️ فایل ویدیوی آزمایش دانلود نشده بود.")
+
     print("stage: launch")
     adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
     time.sleep(20)
@@ -237,9 +261,14 @@ def main():
     run_steps(os.environ.get("STEPS") or DEFAULT_STEPS)
 
     _, log = adb("logcat", "-d", "-t", "3000")
-    bad = [l for l in log.splitlines()
-           if any(k in l for k in ("FATAL EXCEPTION", "UnsatisfiedLinkError", "SIGSEGV", "has died"))]
-    say(("⚠️ خطاهای logcat:\n" + "\n".join(bad[-8:])) if bad else "logcat: خطای کرش واضحی نبود.")
+    lines = log.splitlines()
+    bad = []
+    for i, l in enumerate(lines):
+        if "FATAL EXCEPTION" in l:
+            bad = lines[i:i + 14]  # آخرین کرش با ردپا
+        elif not bad and any(k in l for k in ("UnsatisfiedLinkError", "SIGSEGV")):
+            bad = lines[i:i + 6]
+    say(("⚠️ خطاهای logcat:\n" + "\n".join(x[-170:] for x in bad)) if bad else "logcat: خطای کرش واضحی نبود.")
     say(f"پایان آزمایش. اپ بعد از ۶۰ ثانیه {'زنده بود' if pid2 else 'مرده بود'}.")
     print("stage: done")
 
