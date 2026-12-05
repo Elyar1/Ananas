@@ -45,7 +45,7 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
           IMG: ${{ matrix.target }} API ${{ matrix.api }}
-          APARAT_USER: ${{ secrets.APARAT_USER }}
+          LOGIN_USER: ${{ secrets.VITRIN_SLUG }}
           APARAT_PASS: ${{ secrets.APARAT_PASS }}
         with:
           api-level: ${{ matrix.api }}
