@@ -1,6 +1,6 @@
 # آزمایش اجرای اپ آپارات توی شبیه‌ساز اندروید (مرحله‌ی ۱ و ۲). خروجی‌ها فقط به تلگرامِ مالک می‌رن.
 # ریپو پابلیکه: توی لاگ فقط اسم مرحله چاپ می‌شه، نه محتوای صفحه یا خروجی adb.
-import os, sys, glob, time, shutil, zipfile, subprocess, requests
+import os, re, sys, glob, time, base64, hashlib, shutil, zipfile, subprocess, requests
 import xml.etree.ElementTree as ET
 
 TOKEN = os.environ["TG_BOT_TOKEN"]
@@ -47,15 +47,20 @@ def find_apk():
 # گام‌های کنترل از راه دور (جداشده با ;): wait:N | shot:اسم | dump:اسم | back | tap-d:متن یا توضیح دسترس‌پذیری
 # | tap-xy:x,y | text:متن لاتین | key:ENTER. پیش‌فرض: بازدید همه‌ی تب‌های اپ (شناسایی).
 DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:4;shot:l1;"
-                 "tap-d:ورود یا ثبت نام در آپارات;wait:6;shot:l2;dump:l2;"
-                 "type-edit:0:LOGIN_USER;wait:1;shot:l3;"
-                 "tap-d:ثبت و ادامه;wait:5;shot:l4;dump:l4;"
+                 "tap-d:ورود یا ثبت نام در آپارات;wait:6;shot:l2;"
+                 "type-edit:0:LOGIN_USER;wait:1;"
+                 "tap-d:ثبت و ادامه;wait:5;shot:l4;"
                  "tap-opt:ورود با رمز عبور;wait:3;"
                  "type-edit:0:APARAT_PASS;wait:1;"
                  "tap-d:ورود به آپارات;wait:10;shot:l5;"
                  "wait:5;tap-xy:254,202;wait:5;shot:cam;"
-                 "tap-opt:ویدیو کوتاه;tap-xy:554,2240;wait:4;shot:short;dump:short;"
-                 "tap-xy:926,1980;wait:6;shot:gal;dump:gal")
+                 "tap-opt:ویدیو کوتاه;tap-xy:554,2240;wait:4;"
+                 "tap-xy:926,1980;wait:6;shot:gal;"
+                 "tap-first-video;wait:6;shot:p1;"
+                 "tap-d:افزودن جزییات;wait:5;shot:d0;dump:d0;"
+                 "kbd-setup;wait:2;"
+                 "type-edit:0:SHORTS_CAPTION;wait:2;shot:d1;dump:d1;"
+                 "tap-pub:انتشار ویدیو;wait:20;shot:done1;wait:40;shot:done2;dump:done2")
 
 
 def ui_nodes():
@@ -83,7 +88,8 @@ FORBIDDEN = ("دریافت کد", "پیامک", "تماس تلفنی")
 
 def norm(t):
     # ک/ك و ی/ي عربی و فارسی، نیم‌فاصله و فاصله‌ی اضافه رو یکسان می‌کنه
-    t = (t or "").replace("ك", "ک").replace("ي", "ی").replace("\u200c", " ")
+    t = (t or "").replace("ك", "ک").replace("ي", "ی").replace("ئ", "ی").replace("ؤ", "و")
+    t = t.replace("أ", "ا").replace("إ", "ا").replace("ة", "ه").replace("\u200c", " ")
     return " ".join(t.split())
 
 
@@ -138,6 +144,47 @@ def center(bounds):
     return (a[0] + a[2]) // 2, (a[1] + a[3]) // 2
 
 
+# کپشن ثابت شورتس (توضیحات اپ، حداکثر ۶۰۰ حرف). آیدی یا لینک شخصی توش نیست، پس توی ریپو بمونه مشکلی نداره
+SHORTS_CAPTION = os.environ.get("SHORTS_CAPTION") or "جهت دیدن ویدیو های بیشتر کانال مارو دنبال کنید"
+ADBKB_URL = os.environ.get("ADBKB_URL", "https://github.com/senzhk/ADBKeyBoard/raw/master/ADBKeyboard.apk")
+
+
+def kbd_setup():
+    # کیبورد ADB فقط بعد از لاگین نصب می‌شه؛ هش فایل رو می‌فرستم تا بعداً ثابتش کنیم
+    try:
+        r = requests.get(ADBKB_URL, timeout=90)
+        r.raise_for_status()
+        open("adbkb.apk", "wb").write(r.content)
+    except Exception as e:
+        say(f"⚠️ دانلود کیبورد ADB ناموفق بود ({type(e).__name__}). متن فارسی تایپ نمی‌شه.")
+        return
+    digest = hashlib.sha256(r.content).hexdigest()
+    code, out = adb("install", "-r", "adbkb.apk", timeout=120)
+    adb("shell", "ime", "enable", "com.android.adbkeyboard/.AdbIME")
+    _, ime = adb("shell", "ime", "set", "com.android.adbkeyboard/.AdbIME")
+    say(f"⌨️ کیبورد ADB: نصب {'ok' if code == 0 else 'ناموفق'}، {ime[:80]}\nsha256: {digest}")
+
+
+def field_text():
+    return " ".join(norm(n.attrib.get("text")) for n in ui_nodes() if n.attrib.get("class", "").endswith("EditText"))
+
+
+def type_unicode(val):
+    # ۱) کیبورد ADB (broadcast base64)؛ ۲) کلیپ‌بورد + KEYCODE_PASTE. هر بار با dump چک می‌شه متن واقعاً نشسته.
+    b64 = base64.b64encode(val.encode("utf-8")).decode()
+    adb("shell", "am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg", b64)
+    time.sleep(2)
+    if norm(val) in field_text():
+        return "کیبورد ADB"
+    code, out = adb("shell", "cmd", "clipboard", "set-text", val)
+    adb("shell", "input", "keyevent", "KEYCODE_PASTE")
+    time.sleep(2)
+    if norm(val) in field_text():
+        return "کلیپ‌بورد"
+    say(f"⚠️ تایپ فارسی جواب نداد. خروجی cmd clipboard: {out[:160]}")
+    return None
+
+
 def run_steps(steps):
     for raw in [x.strip() for x in steps.split(";") if x.strip()]:
         cmd, _, arg = raw.partition(":")
@@ -174,7 +221,40 @@ def run_steps(steps):
             x, y = center(edits[int(idx)].attrib["bounds"])
             adb("shell", "input", "tap", str(x), str(y))
             time.sleep(1)
-            adb("shell", "input", "text", esc(val))
+            if val.isascii():
+                adb("shell", "input", "text", esc(val))
+            else:
+                # input text فقط ASCII می‌فهمه؛ برای فارسی type_unicode
+                how = type_unicode(val)
+                if how:
+                    say(f"✍️ توضیحات فارسی تایپ شد (روش: {how}).")
+        elif cmd == "kbd-setup":
+            kbd_setup()
+        elif cmd == "tap-pub":
+            if os.environ.get("PUBLISH") == "1":
+                n = find_node(arg)
+                if n is not None:
+                    x, y = center(n.attrib["bounds"])
+                    adb("shell", "input", "tap", str(x), str(y))
+                else:
+                    say(f"⚠️ «{arg}» توی صفحه پیدا نشد.")
+            else:
+                say("آزمایش بدون انتشار: دکمه‌ی انتشار زده نشد. برای انتشار واقعی ویدیو رو با کپشن emupub بفرست.")
+        elif cmd == "tap-first-video":
+            # گالری اپ: سلول‌های قابل‌لمس تقریباً مربعی زیر هدر؛ اولی = بالاترین و راست‌ترین (راست‌به‌چپ)
+            cells = []
+            for n in ui_nodes():
+                if n.attrib.get("clickable") != "true":
+                    continue
+                a = [int(x) for x in re.findall(r"\d+", n.attrib.get("bounds", "0"))]
+                if len(a) == 4 and 200 <= a[2] - a[0] <= 450 and abs((a[2] - a[0]) - (a[3] - a[1])) <= 20 and a[1] >= 296:
+                    cells.append((a[1], -a[0], a))
+            if cells:
+                cells.sort()
+                a = cells[0][2]
+                adb("shell", "input", "tap", str((a[0] + a[2]) // 2), str((a[1] + a[3]) // 2))
+            else:
+                say("⚠️ ویدیویی توی گالری اپ پیدا نشد.")
         elif cmd == "text":
             adb("shell", "input", "text", arg.replace(" ", "%s"))
         else:
@@ -258,6 +338,7 @@ def main():
     if os.path.exists("ui.xml"):
         send_file("ui.xml", "Document", "ساختار صفحه (uiautomator)؛ برای نوشتن مرحله‌ی لاگین لازمه")
 
+    os.environ["SHORTS_CAPTION"] = SHORTS_CAPTION
     run_steps(os.environ.get("STEPS") or DEFAULT_STEPS)
 
     _, log = adb("logcat", "-d", "-t", "3000")
