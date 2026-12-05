@@ -4,6 +4,8 @@ on:
     inputs:
       message_id:
         required: true
+      video_id:
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -33,6 +35,16 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
+      - name: Download test video from Telegram
+        if: ${{ inputs.video_id != '' }}
+        run: python tg_fetch.py "$VIDEO_ID"
+        env:
+          VIDEO_ID: ${{ inputs.video_id }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -42,6 +54,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           MSG_ID: ${{ inputs.message_id }}
+          VIDEO_ID: ${{ inputs.video_id }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_OWNER_ID: ${{ secrets.TG_OWNER_ID }}
           IMG: ${{ matrix.target }} API ${{ matrix.api }}
@@ -53,5 +66,5 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front emulated
           script: python emu_test.py
