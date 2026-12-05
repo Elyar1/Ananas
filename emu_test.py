@@ -1,6 +1,7 @@
 # آزمایش اجرای اپ آپارات توی شبیه‌ساز اندروید (مرحله‌ی ۱ و ۲). خروجی‌ها فقط به تلگرامِ مالک می‌رن.
 # ریپو پابلیکه: توی لاگ فقط اسم مرحله چاپ می‌شه، نه محتوای صفحه یا خروجی adb.
 import os, sys, glob, time, shutil, zipfile, subprocess, requests
+import xml.etree.ElementTree as ET
 
 TOKEN = os.environ["TG_BOT_TOKEN"]
 OWNER = os.environ["TG_OWNER_ID"]
@@ -41,6 +42,99 @@ def find_apk():
     if not cands:
         return None
     return cands[0]
+
+
+# گام‌های کنترل از راه دور (جداشده با ;): wait:N | shot:اسم | dump:اسم | back | tap-d:متن یا توضیح دسترس‌پذیری
+# | tap-xy:x,y | text:متن لاتین | key:ENTER. پیش‌فرض: بازدید همه‌ی تب‌های اپ (شناسایی).
+DEFAULT_STEPS = ("wait:3;tap-xy:254,202;wait:5;shot:l1;dump:l1;"
+                 "type-edit:0:APARAT_USER;wait:1;shot:l2;"
+                 "tap-d:ادامه|ورود|تأیید;wait:5;shot:l3;dump:l3;"
+                 "type-edit:0:APARAT_PASS;wait:1;"
+                 "tap-d:ورود|ادامه|تأیید;wait:10;shot:l4;dump:l4;"
+                 "wait:5;shot:l5;"
+                 "tap-xy:254,202;wait:5;shot:cam;dump:cam;"
+                 "tap-d:ویدیو کوتاه;wait:3;shot:short;dump:short")
+
+
+def ui_nodes():
+    adb("shell", "uiautomator", "dump", "/sdcard/u.xml")
+    adb("pull", "/sdcard/u.xml", "u.xml")
+    return list(ET.parse("u.xml").getroot().iter("node"))
+
+
+def esc(text):
+    # adb shell رشته رو به شل دستگاه می‌ده: هر نویسه‌ی غیرحرف/عدد با بک‌اسلش محافظت می‌شه
+    out = []
+    for ch in text:
+        if ch.isascii() and ch.isalnum():
+            out.append(ch)
+        elif ch == " ":
+            out.append("%s")
+        else:
+            out.append("\\" + ch)
+    return "".join(out)
+
+
+def find_node(arg):
+    # arg می‌تونه چند گزینه با | باشه؛ اول تطبیق کامل، بعد شامل‌بودن
+    nodes = ui_nodes()
+    for alt in [x.strip() for x in arg.split("|") if x.strip()]:
+        for n in nodes:
+            if alt in (n.attrib.get("content-desc"), n.attrib.get("text")):
+                return n
+        for n in nodes:
+            if alt in (n.attrib.get("content-desc") or "") or alt in (n.attrib.get("text") or ""):
+                return n
+    return None
+
+
+def center(bounds):
+    import re
+    a = [int(x) for x in re.findall(r"\d+", bounds)]
+    return (a[0] + a[2]) // 2, (a[1] + a[3]) // 2
+
+
+def run_steps(steps):
+    for raw in [x.strip() for x in steps.split(";") if x.strip()]:
+        cmd, _, arg = raw.partition(":")
+        print("step:", cmd)
+        if cmd == "wait":
+            time.sleep(float(arg or 2))
+        elif cmd == "shot":
+            shot(f"x_{arg}.png", arg)
+        elif cmd == "dump":
+            ui_nodes()
+            send_file("u.xml", "Document", f"dump: {arg}")
+        elif cmd == "back":
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        elif cmd == "key":
+            adb("shell", "input", "keyevent", "KEYCODE_" + arg.upper())
+        elif cmd == "tap-xy":
+            x, y = arg.split(",")
+            adb("shell", "input", "tap", x.strip(), y.strip())
+        elif cmd == "tap-d":
+            n = find_node(arg)
+            if n is not None:
+                x, y = center(n.attrib["bounds"])
+                adb("shell", "input", "tap", str(x), str(y))
+            else:
+                say(f"⚠️ «{arg}» توی صفحه پیدا نشد.")
+        elif cmd == "type-edit":
+            # type-edit:شماره‌ی_فیلد:اسم_متغیر_محیطی  (مقدار هیچ‌جا چاپ نمی‌شه)
+            idx, _, var = arg.partition(":")
+            val = os.environ.get(var, "")
+            edits = [n for n in ui_nodes() if n.attrib.get("class", "").endswith("EditText")]
+            if not val or len(edits) <= int(idx):
+                say(f"⚠️ فیلد متنی {idx} یا مقدار {var} پیدا نشد (فیلدهای صفحه: {len(edits)}).")
+                continue
+            x, y = center(edits[int(idx)].attrib["bounds"])
+            adb("shell", "input", "tap", str(x), str(y))
+            time.sleep(1)
+            adb("shell", "input", "text", esc(val))
+        elif cmd == "text":
+            adb("shell", "input", "text", arg.replace(" ", "%s"))
+        else:
+            say(f"⚠️ گام ناشناخته: {raw}")
 
 
 def main():
@@ -86,6 +180,8 @@ def main():
         say("❌ نصب ناموفق بود:\n" + out[-600:])
         sys.exit(1)
     say(f"✅ نصب شد ({len(apks)} فایل).")
+    # مخاطبین لازم نیست؛ -g همه‌ی مجوزها رو داده بود
+    adb("shell", "pm", "revoke", PKG, "android.permission.READ_CONTACTS")
 
     print("stage: launch")
     adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
@@ -101,6 +197,8 @@ def main():
     adb("pull", "/sdcard/ui.xml", "ui.xml")
     if os.path.exists("ui.xml"):
         send_file("ui.xml", "Document", "ساختار صفحه (uiautomator)؛ برای نوشتن مرحله‌ی لاگین لازمه")
+
+    run_steps(os.environ.get("STEPS") or DEFAULT_STEPS)
 
     _, log = adb("logcat", "-d", "-t", "3000")
     bad = [l for l in log.splitlines()
