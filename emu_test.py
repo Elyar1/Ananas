@@ -102,6 +102,7 @@ VIDEO_STEPS = ("tap-opt:خانه;wait:3;tap-xy:254,202;wait:5;"
                "tap-xy:926,1980;wait:6;"
                "tap-first-video;wait:6;"
                "tap-d:افزودن جزییات;wait:5;"
+               "kbd-setup;wait:2;"
                "type-edit:0:SHORTS_CAPTION;wait:2;"
                "dry?shotf:before;"
                "tap-pub:انتشار ویدیو;wait:4")
@@ -196,8 +197,14 @@ ADBKB_URL = os.environ.get("ADBKB_URL", "https://github.com/senzhk/ADBKeyBoard/r
 IME = "com.android.adbkeyboard/.AdbIME"
 
 
+KBD_DONE = {"v": False}
+
+
 def kbd_setup():
-    # کیبورد ADB فقط بعد از لاگین نصب می‌شه
+    # کیبورد ADB فقط بعد از لاگین نصب می‌شه؛ یک بار برای کل اجرا
+    if KBD_DONE["v"]:
+        return
+    KBD_DONE["v"] = True
     try:
         r = requests.get(ADBKB_URL, timeout=90)
         r.raise_for_status()
@@ -351,18 +358,52 @@ def tx_total():
     return total
 
 
-def wait_upload(size):
-    # آپلود توی پس‌زمینه‌ی اپ انجام می‌شه؛ تا وقتی شبکه شلوغ نیست تمام نشده فرض می‌کنیم.
-    # تمام‌شدن = حداقل ۷۰٪ حجم فایل فرستاده شده و سه بازه‌ی ۱۰ ثانیه‌ای پشت هم تقریباً بی‌ترافیک.
-    timeout = max(420, (size / 1048576) * 25)
+DBG = "dbg"
+
+
+def dbg_sample(tag):
+    # یک نمونه‌ی عیب‌یابی: اسکرین‌شات، ساختار صفحه و پردازنده‌های پرمصرف (همه توی یک zip می‌رن، نه پیام جدا)
+    os.makedirs(DBG, exist_ok=True)
+    try:
+        with open(f"{DBG}/{tag}.png", "wb") as fh:
+            subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=fh, timeout=40)
+    except Exception:
+        pass
+    adb("shell", "uiautomator", "dump", "/sdcard/d.xml", timeout=40)
+    adb("pull", "/sdcard/d.xml", f"{DBG}/{tag}.xml", timeout=40)
+    _, top = adb("shell", "top", "-b", "-n", "1", "-m", "10", timeout=40)
+    open(f"{DBG}/{tag}_top.txt", "w", encoding="utf-8").write(top)
+
+
+def dbg_network():
+    _, c = adb("shell", "dumpsys", "connectivity", timeout=40)
+    keep = [l.strip() for l in c.splitlines() if any(k in l for k in ("NetworkAgentInfo", "VALIDATED", "transports", "METERED"))]
+    os.makedirs(DBG, exist_ok=True)
+    open(f"{DBG}/network.txt", "w", encoding="utf-8").write("\n".join(keep[:60]))
+
+
+def wait_upload(size, collect=False):
+    # آپلود/پردازش توی پس‌زمینه‌ی اپ انجام می‌شه؛ تمام‌شدن = حداقل ۷۰٪ حجم فایل فرستاده شده و
+    # سه بازه‌ی ۱۰ ثانیه‌ای پشت هم تقریباً بی‌ترافیک. با collect=True هر دقیقه نمونه‌ی عیب‌یابی گرفته می‌شه.
+    timeout = max(900, (size / 1048576) * 40)
     t0 = time.time()
     base = last = tx_total()
     quiet = 0
     sent = 0
+    tick = 0
+    if collect:
+        dbg_network()
+        dbg_sample("t000")
     while time.time() - t0 < timeout:
         time.sleep(10)
+        tick += 1
         cur = tx_total()
         sent, delta, last = cur - base, cur - last, cur
+        if collect:
+            with open(f"{DBG}/tx.csv", "a", encoding="utf-8") as fh:
+                fh.write(f"{int(time.time() - t0)},{sent},{delta}\n")
+            if tick % 6 == 0:
+                dbg_sample(f"t{int(time.time() - t0):03d}")
         if sent >= 0.7 * size and delta < 60000 and time.time() - t0 >= 40:
             quiet += 1
         else:
@@ -445,6 +486,9 @@ def main():
         c = [p for p in glob.glob(f"dl_{vid}*") if not p.endswith(".json")]
         files.append(c[0] if c else None)
 
+    pre_pushed = False
+    if files and files[0]:
+        pre_pushed = push_video(files[0], 0)
     print("stage: launch")
     adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
     time.sleep(30)
@@ -459,7 +503,6 @@ def main():
         publish = os.environ.get("PUBLISH") == "1"
         print("stage: login")
         run_steps(LOGIN_STEPS)
-        kbd_setup()
         progress(f"🔐 لاگین انجام شد؛ شروع آپلود {len(files) if publish else 1} شورتس…")
         done = 0
         work = list(enumerate(files)) if publish else list(enumerate(files))[:1]  # آزمایش بدون انتشار: فقط اولی
@@ -473,16 +516,13 @@ def main():
             try:
                 if n > 1:
                     relaunch()
-                if not push_video(path, i):
+                if not (n == 1 and pre_pushed) and not push_video(path, i):
                     note(f"⚠️ {tag}: گذاشتن ویدیو توی شبیه‌ساز ناموفق بود")
                     continue
                 size = os.path.getsize(path)
                 run_steps(VIDEO_STEPS)
                 if publish:
-                    if any("انتشار ویدیو" in norm(x.attrib.get("text")) for x in ui_nodes()):
-                        note(f"⚠️ {tag}: دکمه‌ی انتشار هنوز روی صفحه است؛ انتشار انجام نشد")
-                        continue
-                    ok, sent = wait_upload(size)
+                    ok, sent = wait_upload(size, collect=(n <= 2))
                     mb = round(sent / 1048576, 1)
                     note(f"✅ {tag}: آپلود تموم شد ({mb} MB فرستاده شد)" if ok else f"⚠️ {tag}: تا زمان مجاز آپلود تموم نشد ({mb} MB فرستاده شد)")
                     done += 1 if ok else 0
@@ -495,6 +535,9 @@ def main():
                     pass
         if publish:
             shot("final.png", f"{done} از {len(work)} شورتس آپلود شد")
+            if done < len(work) and os.path.isdir(DBG):
+                shutil.make_archive("debug", "zip", DBG)
+                send_file("debug.zip", "Document", "فایل عیب‌یابی (اسکرین‌شات، ساختار صفحه، پردازنده، ترافیک)")
 
     _, log = adb("logcat", "-b", "crash", "-d", "-t", "300", timeout=30)
     lines = log.splitlines()
