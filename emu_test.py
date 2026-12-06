@@ -382,35 +382,92 @@ def dbg_network():
     open(f"{DBG}/network.txt", "w", encoding="utf-8").write("\n".join(keep[:60]))
 
 
-def wait_upload(size, collect=False):
-    # آپلود/پردازش توی پس‌زمینه‌ی اپ انجام می‌شه؛ تمام‌شدن = حداقل ۷۰٪ حجم فایل فرستاده شده و
-    # سه بازه‌ی ۱۰ ثانیه‌ای پشت هم تقریباً بی‌ترافیک. با collect=True هر دقیقه نمونه‌ی عیب‌یابی گرفته می‌شه.
+FA2EN = str.maketrans("۰۱۲۳۴۵۶۷۸۹٫", "0123456789.")
+
+
+def upload_state():
+    # از ساختار صفحه‌ی کانال: روی سلول ویدیو یا درصد پیشرفت هست (%۳۱.۰)، یا «خطای بارگذاری»، یا هیچ‌کدوم
+    pct = None
+    for n in ui_nodes():
+        t = norm(n.attrib.get("text"))
+        if "خطای بارگذاری" in t:
+            return "error", None
+        m = re.fullmatch(r"[%٪]\s*([0-9۰-۹.٫]+)|([0-9۰-۹.٫]+)\s*[%٪]", t)
+        if m:
+            try:
+                pct = float((m.group(1) or m.group(2)).translate(FA2EN))
+            except ValueError:
+                pass
+    return ("progress", pct) if pct is not None else ("none", None)
+
+
+def dbg_logcat():
+    _, pid = adb("shell", "pidof", PKG, timeout=20)
+    cmd = ["logcat", "-d", "-t", "800", "*:W"]
+    if pid.strip().split():
+        cmd = ["logcat", "-d", "--pid", pid.strip().split()[0], "-t", "800", "*:W"]
+    _, out = adb("shell", *cmd, timeout=40)
+    os.makedirs(DBG, exist_ok=True)
+    open(f"{DBG}/logcat_app.txt", "w", encoding="utf-8").write(out[-60000:])
+
+
+def wait_upload(size, label="", collect=False):
+    # پایش با ساختار صفحه (درصد پیشرفت/خطا) و ترافیک شبکه. برمی‌گردونه (موفق؟، بایت فرستاده‌شده، دلیل)
     timeout = max(900, (size / 1048576) * 40)
     t0 = time.time()
     base = last = tx_total()
-    quiet = 0
-    sent = 0
-    tick = 0
+    quiet = none_after = 0
+    seen = False
+    best, best_t = -1.0, t0
+    sent = tick = 0
     if collect:
         dbg_network()
         dbg_sample("t000")
     while time.time() - t0 < timeout:
         time.sleep(10)
         tick += 1
+        el = int(time.time() - t0)
         cur = tx_total()
         sent, delta, last = cur - base, cur - last, cur
         if collect:
             with open(f"{DBG}/tx.csv", "a", encoding="utf-8") as fh:
-                fh.write(f"{int(time.time() - t0)},{sent},{delta}\n")
+                fh.write(f"{el},{sent},{delta}\n")
             if tick % 6 == 0:
-                dbg_sample(f"t{int(time.time() - t0):03d}")
+                dbg_sample(f"t{el:03d}")
+        if tick % 2 == 0:  # هر ~۲۰ ثانیه وضعیت صفحه
+            st, pct = upload_state()
+            print("upload", el, st, pct, sent)
+            if st == "error":
+                if collect:
+                    dbg_logcat()
+                return False, sent, "اپ «خطای بارگذاری» نشون داد"
+            if st == "progress":
+                seen, none_after = True, 0
+                if pct > best:
+                    best, best_t = pct, time.time()
+                if tick % 6 == 0:
+                    progress(f"⏳ {label}: {pct:g}٪ (ارسال‌شده {round(sent / 1048576, 1)} MB)")
+                if time.time() - best_t > 300:
+                    if collect:
+                        dbg_logcat()
+                    return False, sent, f"پیشرفت ۵ دقیقه روی {best:g}٪ موند"
+            elif seen:
+                none_after += 1
+                if none_after >= 2:
+                    return True, sent, "درصد از صفحه رفت"
+            elif el > 240 and sent < 524288:
+                if collect:
+                    dbg_logcat()
+                return False, sent, "تا ۴ دقیقه نه درصدی دیده شد نه ترافیکی"
         if sent >= 0.7 * size and delta < 60000 and time.time() - t0 >= 40:
             quiet += 1
         else:
             quiet = 0
         if quiet >= 3:
-            return True, sent
-    return False, sent
+            return True, sent, "ترافیک تموم شد"
+    if collect:
+        dbg_logcat()
+    return False, sent, "زمان مجاز تموم شد"
 
 
 def push_video(path, idx):
@@ -522,9 +579,9 @@ def main():
                 size = os.path.getsize(path)
                 run_steps(VIDEO_STEPS)
                 if publish:
-                    ok, sent = wait_upload(size, collect=(n <= 2))
+                    ok, sent, why = wait_upload(size, label=f"شورتس {tag}", collect=(n <= 2))
                     mb = round(sent / 1048576, 1)
-                    note(f"✅ {tag}: آپلود تموم شد ({mb} MB فرستاده شد)" if ok else f"⚠️ {tag}: تا زمان مجاز آپلود تموم نشد ({mb} MB فرستاده شد)")
+                    note(f"✅ {tag}: آپلود تموم شد ({why}؛ {mb} MB)" if ok else f"⚠️ {tag}: آپلود ناموفق: {why} ({mb} MB فرستاده شد)")
                     done += 1 if ok else 0
             except Exception as e:
                 note(f"⚠️ {tag}: خطا ({type(e).__name__})")
