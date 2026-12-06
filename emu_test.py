@@ -359,6 +359,7 @@ def tx_total():
 
 
 DBG = "dbg"
+MAX_RETRY = 3
 
 
 def dbg_sample(tag):
@@ -411,8 +412,56 @@ def dbg_logcat():
     open(f"{DBG}/logcat_app.txt", "w", encoding="utf-8").write(out[-60000:])
 
 
+def error_menu_point():
+    # دکمه‌ی ⋮ همون سلولی که «خطای بارگذاری» داره (هیچ‌وقت سلول ویدیوهای منتشرشده رو انتخاب نمی‌کنه)
+    nodes = ui_nodes()
+
+    def box(n):
+        return [int(x) for x in re.findall(r"\d+", n.attrib.get("bounds", "0"))]
+
+    errs = [n for n in nodes if "خطای بارگذاری" in norm(n.attrib.get("text"))]
+    if not errs:
+        return None
+    e = box(errs[0])
+    cx, cy = (e[0] + e[2]) // 2, (e[1] + e[3]) // 2
+    cells = [box(n) for n in nodes
+             if n.attrib.get("clickable") == "true" and len(box(n)) == 4
+             and 250 <= box(n)[2] - box(n)[0] <= 450 and box(n)[3] - box(n)[1] >= 400
+             and box(n)[0] <= cx <= box(n)[2] and box(n)[1] <= cy <= box(n)[3]]
+    if not cells:
+        return None
+    c = cells[0]
+    for n in nodes:
+        b = box(n)
+        if n.attrib.get("clickable") == "true" and n.attrib.get("class", "").endswith("ImageView") and len(b) == 4:
+            mx, my = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+            if c[0] <= mx <= c[2] + 40 and c[1] - 40 <= my <= c[1] + 140:
+                return mx, my
+    return None
+
+
+def retry_upload(first):
+    # مثل کاری که خود صاحب کانال می‌کنه: ⋮ کنار سلول خطادار ← «تلاش مجدد»
+    pt = error_menu_point()
+    if not pt:
+        return False
+    adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+    time.sleep(2)
+    if first:
+        dbg_sample("menu")  # برای فهمیدن برچسب‌های منو (حذف، تلاش مجدد)
+    n = find_node("تلاش مجدد|تلاش دوباره")
+    if n is None:
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        return False
+    x, y = center(n.attrib["bounds"])
+    adb("shell", "input", "tap", str(x), str(y))
+    time.sleep(3)
+    return True
+
+
 def wait_upload(size, label="", collect=False):
-    # پایش با ساختار صفحه (درصد پیشرفت/خطا) و ترافیک شبکه. برمی‌گردونه (موفق؟، بایت فرستاده‌شده، دلیل)
+    # پایش با ساختار صفحه (درصد پیشرفت/خطا) و ترافیک شبکه.
+    # برمی‌گردونه (موفق؟، بایت فرستاده‌شده، دلیل، نوع) که نوع یکی از ok / error / other است
     timeout = max(900, (size / 1048576) * 40)
     t0 = time.time()
     base = last = tx_total()
@@ -440,7 +489,7 @@ def wait_upload(size, label="", collect=False):
             if st == "error":
                 if collect:
                     dbg_logcat()
-                return False, sent, "اپ «خطای بارگذاری» نشون داد"
+                return False, sent, "اپ «خطای بارگذاری» نشون داد", "error"
             if st == "progress":
                 seen, none_after = True, 0
                 if pct > best:
@@ -450,24 +499,24 @@ def wait_upload(size, label="", collect=False):
                 if time.time() - best_t > 300:
                     if collect:
                         dbg_logcat()
-                    return False, sent, f"پیشرفت ۵ دقیقه روی {best:g}٪ موند"
+                    return False, sent, f"پیشرفت ۵ دقیقه روی {best:g}٪ موند", "other"
             elif seen:
                 none_after += 1
                 if none_after >= 2:
-                    return True, sent, "درصد از صفحه رفت"
+                    return True, sent, "درصد از صفحه رفت", "ok"
             elif el > 240 and sent < 524288:
                 if collect:
                     dbg_logcat()
-                return False, sent, "تا ۴ دقیقه نه درصدی دیده شد نه ترافیکی"
+                return False, sent, "تا ۴ دقیقه نه درصدی دیده شد نه ترافیکی", "other"
         if sent >= 0.7 * size and delta < 60000 and time.time() - t0 >= 40:
             quiet += 1
         else:
             quiet = 0
         if quiet >= 3:
-            return True, sent, "ترافیک تموم شد"
+            return True, sent, "ترافیک تموم شد", "ok"
     if collect:
         dbg_logcat()
-    return False, sent, "زمان مجاز تموم شد"
+    return False, sent, "زمان مجاز تموم شد", "other"
 
 
 def push_video(path, idx):
@@ -579,9 +628,18 @@ def main():
                 size = os.path.getsize(path)
                 run_steps(VIDEO_STEPS)
                 if publish:
-                    ok, sent, why = wait_upload(size, label=f"شورتس {tag}", collect=(n <= 2))
+                    retries = 0
+                    ok, sent, why, kind = wait_upload(size, label=f"شورتس {tag}", collect=(n <= 2))
+                    while not ok and kind == "error" and retries < MAX_RETRY:
+                        retries += 1
+                        if not retry_upload(retries == 1):
+                            why += " (منوی «تلاش مجدد» پیدا نشد)"
+                            break
+                        progress(f"🔁 شورتس {tag}: تلاش مجدد {retries} از {MAX_RETRY}")
+                        ok, sent, why, kind = wait_upload(size, label=f"شورتس {tag} (تلاش {retries})", collect=False)
                     mb = round(sent / 1048576, 1)
-                    note(f"✅ {tag}: آپلود تموم شد ({why}؛ {mb} MB)" if ok else f"⚠️ {tag}: آپلود ناموفق: {why} ({mb} MB فرستاده شد)")
+                    extra = f"، بعد از {retries} تلاش مجدد" if retries else ""
+                    note(f"✅ {tag}: آپلود تموم شد ({why}؛ {mb} MB{extra})" if ok else f"⚠️ {tag}: آپلود ناموفق: {why}{extra} ({mb} MB فرستاده شد)")
                     done += 1 if ok else 0
             except Exception as e:
                 note(f"⚠️ {tag}: خطا ({type(e).__name__})")
