@@ -519,6 +519,34 @@ def wait_upload(size, label="", collect=False):
     return False, sent, "زمان مجاز تموم شد", "other"
 
 
+def compress_video(path):
+    # فشرده‌سازی قبل از گذاشتن توی شبیه‌ساز: حداکثر عرض ۷۲۰، H.264 با سقف بیت‌ریت، صدای AAC، moov اول فایل (faststart).
+    # اگه ffmpeg نبود یا فایل کوچیک‌تر نشد، همون فایل اصلی می‌ره. COMPRESS=0 خاموشش می‌کنه.
+    if os.environ.get("COMPRESS", "1") == "0" or not shutil.which("ffmpeg"):
+        note("ℹ️ فشرده‌سازی انجام نشد (ffmpeg نیست یا خاموشه)") if not shutil.which("ffmpeg") else None
+        return path
+    out = path + ".c.mp4"
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", path,
+           "-vf", "scale='min(720,iw)':-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+           "-maxrate", "1500k", "-bufsize", "3000k", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", out]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        note("⚠️ فشرده‌سازی تایم‌اوت شد؛ فایل اصلی استفاده شد")
+        return path
+    if r.returncode != 0 or not os.path.exists(out):
+        note(f"⚠️ فشرده‌سازی ناموفق ({(r.stderr or '')[-120:].strip()}); فایل اصلی استفاده شد")
+        return path
+    a, b = os.path.getsize(path), os.path.getsize(out)
+    if b >= a:
+        os.remove(out)
+        note(f"ℹ️ فشرده‌سازی کمکی نکرد ({round(a / 1048576, 1)} MB)؛ فایل اصلی")
+        return path
+    note(f"🗜 فشرده شد: {round(a / 1048576, 1)} ← {round(b / 1048576, 1)} MB")
+    return out
+
+
 def push_video(path, idx):
     # همیشه فقط یک ویدیو توی گالری: قبلی پاک می‌شه، تازه با زمان همین لحظه گذاشته می‌شه، گالری دوباره اسکن می‌شه
     adb("shell", "rm", "-f", "/sdcard/Movies/short*.mp4")
@@ -594,6 +622,7 @@ def main():
 
     pre_pushed = False
     if files and files[0]:
+        files[0] = compress_video(files[0])
         pre_pushed = push_video(files[0], 0)
     print("stage: launch")
     adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
@@ -621,6 +650,7 @@ def main():
                 continue
             try:
                 if n > 1:
+                    path = compress_video(path)
                     relaunch()
                 if not (n == 1 and pre_pushed) and not push_video(path, i):
                     note(f"⚠️ {tag}: گذاشتن ویدیو توی شبیه‌ساز ناموفق بود")
@@ -644,10 +674,11 @@ def main():
             except Exception as e:
                 note(f"⚠️ {tag}: خطا ({type(e).__name__})")
             finally:
-                try:
-                    os.remove(path)  # جای دیسک
-                except OSError:
-                    pass
+                for leftover in {path, path[:-6] if path.endswith(".c.mp4") else path}:
+                    try:
+                        os.remove(leftover)  # جای دیسک
+                    except OSError:
+                        pass
         if publish:
             shot("final.png", f"{done} از {len(work)} شورتس آپلود شد")
             if done < len(work) and os.path.isdir(DBG):
