@@ -21,7 +21,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: aparat-upload
+  group: aparat-upload-2
   cancel-in-progress: false
 jobs:
   run:
