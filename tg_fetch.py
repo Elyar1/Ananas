@@ -37,7 +37,7 @@ def load_session():
     return os.environ.get("TG_SESSION", "").strip()
 
 
-async def fast_download(client, msg, path):
+async def fast_download(client, msg, path, workers=None):
     """دانلود موازی: فایل به تکه‌های ۸ مگی تقسیم می‌شه و چند درخواست هم‌زمان روی همون اتصال می‌ره."""
     doc = msg.document
     size = getattr(doc, "size", 0) or 0
@@ -78,7 +78,7 @@ async def fast_download(client, msg, path):
                             raise
                         await asyncio.sleep(2 * (attempt + 1))
 
-        await asyncio.gather(*[worker() for _ in range(min(WORKERS, len(segs)))])
+        await asyncio.gather(*[worker() for _ in range(min(workers or WORKERS, len(segs)))])
     finally:
         os.close(fd)
     if os.path.getsize(path) != size:
@@ -86,9 +86,45 @@ async def fast_download(client, msg, path):
     return path
 
 
+def _clean(prefix):
+    for f in os.listdir("."):
+        if f.startswith(prefix):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+
+async def get_video(client, msg, ext):
+    """سه تلاش پشت‌سرهم: موازی (۶ درخواست) ← موازی سبک (۲ درخواست) ← دانلود ساده. قبل از تلاش بعدی پیام دوباره خونده می‌شه (رفرنس فایل تازه) و پارت‌های نیمه‌کاره پاک می‌شن.
+    اگه هر سه شکست بخوره، خطای هر تلاش توی پیام بات می‌آد (نوع و متن کوتاه، بدون هیچ رازی)."""
+    plans = [("موازی", WORKERS), ("موازی سبک", 2), ("ساده", 0)]
+    errs = []
+    for i, (name, w) in enumerate(plans):
+        try:
+            if i:
+                await asyncio.sleep(8 * i)
+                if not client.is_connected():
+                    await client.connect()
+                fresh = await client.get_messages(None, ids=MSG_ID)
+                if fresh and fresh.media:
+                    msg = fresh
+            _clean(f"dl_{MSG_ID}")
+            if w:
+                return await fast_download(client, msg, f"dl_{MSG_ID}{ext}", w)
+            return await client.download_media(msg, file=f"dl_{MSG_ID}")
+        except FloodWaitError:
+            raise
+        except Exception as e:
+            print(f"download plan {name} failed: {type(e).__name__}: {str(e)[:150]}")
+            errs.append(f"{name}: {type(e).__name__}: {str(e)[:80]}")
+    raise RuntimeError("همه‌ی تلاش‌های دانلود شکست خورد؛ " + " | ".join(errs))
+
+
 async def main():
     global TARGET
-    client = TelegramClient(StringSession(load_session()), API_ID, API_HASH)
+    client = TelegramClient(StringSession(load_session()), API_ID, API_HASH,
+                            timeout=30, request_retries=10, connection_retries=10, retry_delay=3)
     stage = "login"
     try:
         await client.connect()
@@ -115,16 +151,8 @@ async def main():
         stage = "download"
         t0 = time.time()
         path = None
-        try:
-            ext = (msg.file.ext if msg.file and msg.file.ext else ".mp4")
-            path = await fast_download(client, msg, f"dl_{MSG_ID}{ext}")
-        except FloodWaitError:
-            raise
-        except Exception as e:
-            print("parallel download failed, falling back:", type(e).__name__)
-            if path and os.path.exists(path):
-                os.remove(path)
-            path = await client.download_media(msg, file=f"dl_{MSG_ID}")
+        ext = (msg.file.ext if msg.file and msg.file.ext else ".mp4")
+        path = await get_video(client, msg, ext)
         meta = {"path": path, "caption": msg.message or "",
                 "size": os.path.getsize(path), "secs": round(time.time() - t0)}
 
