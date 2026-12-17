@@ -26,12 +26,13 @@ MODEL = os.environ.get("MODEL") or "gemini-3.5-flash-lite"
 SCHED_START = os.environ.get("SCHED_START", "").strip()
 SCHED_STEP = int(os.environ.get("SCHED_STEP") or 0)
 DESC_AI = (os.environ.get("DESC_AI") or "1").strip() != "0"  # /tozih off: جمینای توضیحات نمی‌نویسه
+NEWLIST = (os.environ.get("NEWLIST") or "0").strip() == "1"  # /newlist on: لیست پخش پر → لیست بعدی با شماره
 ONVAN_PRO = (os.environ.get("ONVAN") or "0").strip() == "1"  # /onvan pro on: پرامپت «عنوان پرو»
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
 MIN_TAGS, MAX_TAGS = 3, 5
 PL_MAX, PL_WARN = 100, 90
 API = f"https://api.telegram.org/bot{TOKEN}"
-STATE = {"cats": None, "playlists": {}, "last_slot": None}
+STATE = {"cats": None, "playlists": {}, "last_slot": None, "created": set()}
 SEQ = {"n": 0}  # شماره‌ی ویدیوی در حال آپلود (بخش‌های بریده‌شده هم جدا شمرده می‌شن)
 procs = {}
 TEHRAN = dt.timezone(dt.timedelta(hours=3, minutes=30))
@@ -939,6 +940,72 @@ def pick(page, label, text):
         page.wait_for_timeout(500)
         close_dd(page)
 
+# ---------------- لیست‌های پخش: خانواده‌ی شماره‌دار ----------------
+_DIG = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
+_NUMTAIL = re.compile(r"^(.*\S)\s+([0-9۰-۹]+)$")
+
+
+def list_family(name, names):
+    """(اسم پایه، شماره). «X» شماره‌ی ۱ دارد؛ «X 2» فقط وقتی هم‌خانواده‌ی X حساب می‌شه که لیستی دقیقاً به اسم X هم وجود داشته باشه (تا اسم‌هایی که خودشون عدد دارن، مثل «قسمت 5»، اشتباهی عضو یک خانواده نشن)."""
+    nm = re.sub(r"\s+", " ", str(name)).strip()
+    m = _NUMTAIL.match(nm)
+    if m:
+        base, n = m.group(1).strip(), int(m.group(2).translate(_DIG))
+        if n >= 2 and base in names:
+            return base, n
+    return nm, 1
+
+
+def offered_lists(playlists):
+    """لیست‌هایی که به جمینای پیشنهاد می‌شه، به‌شکل {اسم: تعداد}.
+    NEWLIST خاموش: همه‌ی لیست‌های پر‌نشده (رفتار قبلی).
+    NEWLIST روشن: از هر خانواده فقط کم‌شماره‌ترین لیست پر‌نشده؛ اگه همه‌ی اعضای خانواده پر بود، اسم لیست بعدی («X 2») پیشنهاد می‌شه (هنوز وجود نداره و موقع آپلود ساخته می‌شه)."""
+    if not NEWLIST:
+        return {t: c for t, c in playlists.items() if c < PL_MAX}
+    fam = {}
+    for nm in playlists:
+        b, n = list_family(nm, playlists)
+        fam.setdefault(b, []).append((n, nm))
+    out = {}
+    for b, mem in fam.items():
+        mem.sort()
+        free = [nm for _, nm in mem if playlists[nm] < PL_MAX]
+        if free:
+            out[free[0]] = playlists[free[0]]
+        else:
+            out[f"{b} {mem[-1][0] + 1}"] = 0
+    return out
+
+
+def make_list(page, label, name):
+    """لیست پخش تازه: توی دراپ‌دان «ذخیره در لیست پخش» اسم رو تایپ می‌کنیم و روی «+» می‌زنیم؛ آپارات خودِ لیست رو موقع ثبت ویدیو می‌سازه.
+    سلکتورها از روی اسکرین‌شات حدس زده شده (اینپوت با placeholder «تایپ»، دکمه‌ی add-item-btn)؛ اگه نشد اسکرین‌شات می‌ره."""
+    close_dd(page)
+    page.get_by_text(label).first.click()
+    page.wait_for_timeout(900)
+    inp = page.locator("input[placeholder*='تایپ']:visible")
+    inp = inp.first if inp.count() else dd_search(page)
+    inp.click()
+    inp.fill(name)
+    page.wait_for_timeout(900)
+    btn = page.locator("button.add-item-btn:visible")
+    if btn.count():
+        btn.first.click()
+    else:
+        page.keyboard.press("Enter")
+    page.wait_for_timeout(1200)
+    ok = page.get_by_text(name, exact=True).count() > 0
+    if not ok:
+        try:
+            notify_photo(page.screenshot(), f"⚠️ ساخت لیست «{name}»: بعد از زدن «+» نام لیست توی فرم دیده نشد")
+        except Exception:
+            pass
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(500)
+    close_dd(page)
+    return ok
+
+
 def add_tags(page, tags):
     label = page.get_by_text("برچسب‌های ویدیو").first
     add_sel = "button.add-item-btn:visible"
@@ -1101,7 +1168,7 @@ def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=No
 
         stage = "read categories"
         S.set(n, "آماده‌سازی دسته‌ها", 0.18)
-        open_lists = {t: c for t, c in STATE["playlists"].items() if c < PL_MAX}
+        open_lists = offered_lists(STATE["playlists"])
         missing = (not f.get("title")) or (not f.get("category")) or len(f["tags"]) < MIN_TAGS
         if STATE["cats"] is None and (missing or open_lists):
             cats = read_categories(page)
@@ -1131,8 +1198,22 @@ def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=No
             stage = "playlist"
             S.set(n, "انتخاب لیست پخش", 0.28)
             try:
-                pl_note = fin["playlist"] if pick(page, "ذخیره در لیست پخش", fin["playlist"]) else "انتخاب نشد"
-            except Exception:
+                pl_name = fin["playlist"]
+                if pl_name not in STATE["playlists"]:
+                    # لیست هنوز وجود نداره (لیست قبلی پر شده بود): توی همین فرم ساخته می‌شه
+                    if not NEWLIST:
+                        raise RuntimeError("لیست ناشناخته و /newlist خاموشه")
+                    ok_pl = make_list(page, "ذخیره در لیست پخش", pl_name)
+                    if ok_pl:
+                        STATE["created"].add(pl_name)
+                        notify(f"🆕 لیست پخش «{pl_name}» ساخته می‌شه (لیست قبلی این موضوع پر بود).")
+                else:
+                    ok_pl = pick(page, "ذخیره در لیست پخش", pl_name)
+                    if not ok_pl and NEWLIST and pl_name in STATE["created"]:
+                        ok_pl = make_list(page, "ذخیره در لیست پخش", pl_name)  # توی همین اجرا ساخته شده ولی هنوز توی دراپ‌دان نیست
+                pl_note = pl_name if ok_pl else "انتخاب نشد"
+            except Exception as e:
+                print("playlist failed:", type(e).__name__, str(e)[:120])
                 pl_note = "انتخاب نشد"
 
         sched_note = ""
