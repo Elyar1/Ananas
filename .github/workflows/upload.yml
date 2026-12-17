@@ -18,6 +18,8 @@ on:
         default: "1"
       onvan:
         default: "0"
+      newlist:
+        default: "0"
 permissions:
   contents: read
 concurrency:
@@ -43,6 +45,7 @@ jobs:
           ONVAN: ${{ inputs.onvan }}
           SCHED_STEP: ${{ inputs.sched_step }}
           DESC_AI: ${{ inputs.desc }}
+          NEWLIST: ${{ inputs.newlist }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
