@@ -1,4 +1,4 @@
-name: aparat-upload
+name: task-main
 on:
   workflow_dispatch:
     inputs:
@@ -23,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: aparat-upload-2
+  group: task-main-2
   cancel-in-progress: false
 jobs:
   run:
