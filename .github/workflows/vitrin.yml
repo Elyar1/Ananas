@@ -1,4 +1,4 @@
-name: aparat-vitrin
+name: task-display
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: aparat-vitrin
+  group: task-display
   cancel-in-progress: false
 jobs:
   run:
