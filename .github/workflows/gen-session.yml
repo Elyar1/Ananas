@@ -1,4 +1,4 @@
-name: gen-session
+name: task-setup
 on: workflow_dispatch
 permissions:
   contents: read
