@@ -1,4 +1,4 @@
-name: aparat-comments
+name: task-comments
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +17,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: aparat-comments
+  group: task-comments
   cancel-in-progress: false
 jobs:
   run:
