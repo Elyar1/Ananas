@@ -363,77 +363,55 @@ class Status:
         if not self.finished and self.mid is not None:
             self.finish("⚠️ اجرا نیمه‌کاره تموم شد", frac=self.overall())
 
-# ---------- اندازه‌گیری رم: فقط گزارش می‌ده و هیچ تأثیری روی آپلود نداره (هر خطایی بی‌صدا نادیده گرفته می‌شه) ----------
-MEM_REPORT = True  # False = گزارش رم توی تلگرام نیاد
+# ---------- سرور اجرا: کشور و شهر و شرکت + تأخیر تا آپارات (فقط گزارش؛ هر خطایی بی‌صدا نادیده گرفته می‌شه) ----------
+# هدف: پیدا کردن اینکه رانرهای GitHub از کجا باز می‌شن و آپلود از کجاها سریع‌تره (کنار سرعت آپلود توی پیام «منتشر شد»).
+RUNNER = {"text": ""}
 
 
-class MemWatch:
-    """هر ۲ ثانیه رم رو می‌خونه. «کل سیستم» = MemTotal - MemAvailable منهای مقدار اول اجرا (قبل از مرورگر)؛ «برنامه» = جمع RSS پروسس‌های پایتون و کروم و node (RSS بین پروسس‌های کروم تکراری حساب می‌شه، پس این عدد کمی بیشتر از واقعیته)."""
-
-    def __init__(self):
-        self.base = None
-        self.peak_used = 0
-        self.peak_app = 0
-        self.total = 0
-        self.samples = 0
-
-    @staticmethod
-    def _meminfo():
-        d = {}
-        with open("/proc/meminfo") as f:
-            for ln in f:
-                k, v = ln.split(":", 1)
-                d[k] = int(v.split()[0])  # کیلوبایت
-        return d
-
-    @staticmethod
-    def _app_kb():
-        tot = 0
-        for pid in os.listdir("/proc"):
-            if not pid.isdigit():
-                continue
-            try:
-                nm, rss = "", 0
-                with open(f"/proc/{pid}/status") as f:
-                    for ln in f:
-                        if ln.startswith("Name:"):
-                            nm = ln.split(":", 1)[1].strip().lower()
-                        elif ln.startswith("VmRSS:"):
-                            rss = int(ln.split()[1])
-                if any(k in nm for k in ("python", "chrom", "headless", "node")):
-                    tot += rss
-            except Exception:
-                pass
-        return tot
-
-    def run(self):
-        while True:
-            try:
-                m = self._meminfo()
-                used = (m["MemTotal"] - m["MemAvailable"]) // 1024
-                self.total = m["MemTotal"] // 1024
-                if self.base is None:
-                    self.base = used
-                self.peak_used = max(self.peak_used, used)
-                self.peak_app = max(self.peak_app, self._app_kb() // 1024)
-                self.samples += 1
-            except Exception:
-                return
-            time.sleep(2)
-
-    def report(self):
-        if not self.samples:
-            return "📊 رم: اندازه‌گیری نشد"
-        return (f"📊 رم (اوج این اجرا): برنامه ≈ {self.peak_app} مگ | کل سیستم ≈ {max(self.peak_used - (self.base or 0), 0)} مگ بیشتر از قبل از شروع "
-                f"(رانر {self.total} مگ رم داره؛ وقتی رم زیاده مرورگر ممکنه بیشتر از حد لازم مصرف کنه، پس این عدد سقف بالاست)")
+def _geo():
+    import urllib.request
+    for url in ("https://ipinfo.io/json", "https://ipwho.is/"):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
+            d = json.loads(urllib.request.urlopen(req, timeout=6).read().decode())
+            cc = d.get("country") if "ipinfo" in url else d.get("country_code")
+            org = d.get("org") or (d.get("connection") or {}).get("org") or ""
+            org = re.sub(r"^AS\d+\s+", "", str(org))
+            if cc:
+                return " · ".join(x for x in (str(cc), d.get("city") or "", org) if x)
+        except Exception:
+            continue
+    return ""
 
 
-W = MemWatch()
-if MEM_REPORT:
+def _aparat_rtt():
+    import socket
+    v = []
+    for _ in range(3):
+        try:
+            t = time.time()
+            socket.create_connection(("www.aparat.com", 443), timeout=5).close()
+            v.append(int((time.time() - t) * 1000))
+        except Exception:
+            pass
+    return sorted(v)[len(v) // 2] if v else None
+
+
+def probe_runner():
     try:
-        threading.Thread(target=W.run, daemon=True).start()
+        txt = _geo() or "نامشخص"
+        rtt = _aparat_rtt()
+        if rtt is not None:
+            txt += f" | تأخیر تا آپارات {rtt}ms"
+        RUNNER["text"] = txt
     except Exception:
         pass
+
+
+try:
+    threading.Thread(target=probe_runner, daemon=True).start()
+except Exception:
+    pass
 
 S = Status(len(ITEMS))
 atexit.register(S.close)
@@ -1344,7 +1322,7 @@ def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=No
             head = "✅ منتشر شد"
         notify(f"{tag}{head}\n{link}\nکانال: {CHANNEL}\nعنوان: {fin['title']}\nدسته: {fin['category']}\n"
                f"برچسب‌ها: {'، '.join(fin['tags'])}\nلیست: {pl_note}\nکاور: {cover_note}\n"
-               f"آپلود به آپارات: {up_note}")
+               f"آپلود به آپارات: {up_note}\nسرور اجرا: {RUNNER['text'] or 'نامشخص'}")
         if pl_note not in ("—", "انتخاب نشد"):
             n = STATE["playlists"][fin["playlist"]]
             if n >= PL_WARN:
@@ -1514,11 +1492,6 @@ def main():
         if total_v > 1:
             notify(f"پایان: {ok} از {total_v} ویدیو موفق")
         notify_owner(f"👤 چت {CHAT} ← کانال {CHANNEL}: {ok} از {total_v} ویدیو موفق")
-        if MEM_REPORT:
-            try:
-                notify(W.report())
-            except Exception:
-                pass
         browser.close()
         sys.exit(0 if ok == total_v else 1)
 
