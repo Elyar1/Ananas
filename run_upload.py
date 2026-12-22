@@ -672,7 +672,8 @@ def gemini(model, system, user, image=None):
         try:
             return parse_json_loose(t)
         except Exception as e:
-            print("gemini json parse failed, attempt", attempt + 1, str(e)[:100], "| head:", t[:120].replace("\n", " "))
+            # متن خروجی جمینای (عنوان و توضیحات) هرگز توی لاگ عمومی نمیاد؛ فقط نوع خطا و طول متن
+            print("gemini json parse failed, attempt", attempt + 1, type(e).__name__, "| length:", len(t))
             time.sleep(2)
     raise RuntimeError("جمینای سه بار خروجی نامعتبر داد؛ همین ویدیو رو دوباره بفرست یا با /models مدل دیگه‌ای انتخاب کن")
 
@@ -743,7 +744,7 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
             if t2 and not re.search(r"[A-Za-z]", t2):
                 out["title"] = t2
         except Exception as e:
-            print("title persian fix failed", str(e)[:80])
+            print("title persian fix failed", type(e).__name__)
         if re.search(r"[A-Za-z]", out["title"]):
             out["title"] = strip_latin(out["title"])
     if not ONVAN_PRO and not f.get("title"):
@@ -759,7 +760,7 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
                                                                  "title_separators": seps, "used_titles": sorted(USED_TITLES)[-20:], "known_names": known}, ensure_ascii=False))
                 t2 = fit_title(str(fx.get("title", "") or ""))
             except Exception as e:
-                print("title fix failed", str(e)[:80])
+                print("title fix failed", type(e).__name__)
                 break
             if t2 and t2 not in USED_TITLES and len(t2) > len(out["title"]) - (0 if out["title"] not in USED_TITLES else 99):
                 out["title"] = t2
@@ -778,7 +779,7 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
                 if t and t not in tags and len(tags) < MAX_TAGS:
                     tags.append(t)
         except Exception as e:
-            print("tags top-up failed", str(e)[:80])
+            print("tags top-up failed", type(e).__name__)
     if series:
         tags = put_series_tag(tags, series)
         if not f.get("title"):
@@ -1263,7 +1264,7 @@ def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=No
                         ok_pl = make_list(page, "ذخیره در لیست پخش", pl_name)  # توی همین اجرا ساخته شده ولی هنوز توی دراپ‌دان نیست
                 pl_note = pl_name if ok_pl else "انتخاب نشد"
             except Exception as e:
-                print("playlist failed:", type(e).__name__, str(e)[:120])
+                print("playlist failed:", type(e).__name__)  # متن خطا ممکنه اسم لیست پخش داشته باشه
                 pl_note = "انتخاب نشد"
 
         sched_note = ""
