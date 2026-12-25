@@ -795,10 +795,12 @@ FORMULAS = {
 KINDS = ("بازی", "کارتون", "انیمیشن", "ترانه", "چالش", "آموزش", "ویدیو")
 AUTO_SEPS = (" - ", "، ", " / ", " : ", ", ")
 
+SYSTEM_SHORT = """Return ONLY a JSON object {"topic": "..."}. Shorten the Persian phrase topic to at most max_characters characters. Keep numbers, names and what makes it different; do not add anything."""
+
 SYSTEM_MAX = """You give the raw parts of Persian Aparat metadata for a CHILDREN's channel. The title and tags are built by code from a fixed formula, so do NOT write them.
 Return ONLY a JSON object with keys: series, topic, kind, alt_spelling, latin, sentence1, sentence2, category, playlist.
 - series: the main search keyword, 1-3 Persian words (series, game, character or content type). If it is one of KNOWN_SERIES, copy it exactly. If series_name is given, use it.
-- topic: what is specific to THIS video, 2-5 Persian words, without repeating the series name. Every video must get its own topic.
+- topic: the caption usually carries the ORIGINAL YOUTUBE TITLE of the video (often English). Build topic from it: a faithful, natural Persian translation of the part that makes this video different from others (what happens, character, challenge, level, episode number), 2-6 words and AT MOST 25 characters, without repeating the series name. Keep numbers and names. Never replace it with a generic phrase such as گیم پلی, ویدیو جدید or بازی جذاب. Only if the caption has no real title, use owner_note or the cover image.
 - kind: exactly one of KINDS.
 - alt_spelling: one other Persian spelling or joined form of series that people really type, else "".
 - latin: the official Latin name of the series if it has one, else "".
@@ -839,7 +841,9 @@ def formula_title(spec, topic, kind, src, n=100):
                 return t
         if len(words) <= 1:
             return fit_title(t, n)
-        words = words[:-1]
+        # قالب همیشه کامل می‌مونه؛ از موضوع کم می‌شه، ولی شماره‌ی مرحله/قسمت نگه داشته می‌شه
+        drop = next((i for i in range(len(words) - 1, -1, -1) if not re.search(r"\d", words[i])), len(words) - 1)
+        words = words[:drop] + words[drop + 1:]
 
 
 def formula_fields(f, caption, cats, open_lists, cover_path, cover_caption):
@@ -875,9 +879,18 @@ def formula_fields(f, caption, cats, open_lists, cover_path, cover_caption):
     spec = FORMULAS[key] if key else auto_formula(kw, kind, plain(ai.get("alt_spelling"), 3), latin)
     kw = key or kw
     if not out.get("title"):
-        topic = " ".join(w for w in plain(ai.get("topic"), 8).replace(kw, " ").split()[:5])
+        topic = " ".join(w for w in plain(ai.get("topic"), 8).replace(kw, " ").split()[:7])
         if not topic:
             raise RuntimeError("جمینای موضوع ویدیو رو نداد؛ دوباره بفرست یا عنوان رو دستی بنویس")
+        room = max(100 - len(t.format(topic="")) for t in spec["templates"])
+        if len(topic) > room:  # فقط وقتی جا نشه یک تماس اضافه: کوتاه کردن موضوع
+            try:
+                sh = gemini(MODEL, SYSTEM_SHORT, json.dumps({"topic": topic, "max_characters": room}, ensure_ascii=False))
+                t2 = " ".join(plain(sh.get("topic"), 7).replace(kw, " ").split())
+                if t2 and len(t2) < len(topic):
+                    topic = t2
+            except Exception as e:
+                print("topic shorten failed", type(e).__name__)
         out["title"] = formula_title(spec, topic, kind, src)
         USED_TITLES.add(out["title"])
     tags = list(out["tags"])
