@@ -696,6 +696,17 @@ def parse_json_loose(t):
         return json.loads(re.sub(r",\s*([}\]])", r"\1", body), strict=False)
 
 def gemini(model, system, user, image=None):
+    out = gemini_raw(model, system, user, image)
+    if (ONVAN_PRO or ONVAN_MAX) and isinstance(out, dict):  # قبل از هر پردازشی «آپارات» حذف می‌شه
+        for k in ("title", "description", "topic", "sentence1", "sentence2"):
+            if isinstance(out.get(k), str):
+                out[k] = no_aparat(out[k])
+        if isinstance(out.get("tags"), list):
+            out["tags"] = [x for x in (no_aparat(t) for t in out["tags"]) if x]
+    return out
+
+
+def gemini_raw(model, system, user, image=None):
     for attempt in range(3):
         t = gemini_text(model, system, user, image)
         try:
@@ -761,35 +772,35 @@ def clean_words(t):
 # کلید = اسم اصلی سری. kind = قالبی که کلمه‌ی «بازی» داره فقط برای ویدیوی بازی استفاده می‌شه
 FORMULAS = {
     "ماینکرفت": {"templates": [
-        "ماینکرفت - بازی ماینکرفت جدید - {topic} در ماینکرفت - ویدیو جدید ماینکرفت آپارات",
-        "ماینکرفت طولانی - بازی ماینکرفت جدید - {topic} - کارتون ماینکرفت - ماینکرفت آپارات"],
+        "ماینکرفت - بازی ماینکرفت جدید - {topic} در ماینکرفت - ویدیو جدید ماینکرفت",
+        "ماینکرفت طولانی - بازی ماینکرفت جدید - {topic} - کارتون ماینکرفت - ماینکرفت"],
         "tags": ["ماینکرفت", "ماینکرفت جدید", "بازی ماینکرفت", "ماین کرافت", "minecraft"]},
     "اسپرانکی": {"templates": [
-        "اسپرانکی / بازی اسپرانکی جدید / اسپرانکی {topic} / ویدیو جدید اسپرانکی آپارات",
-        "اسپرانکی ترسناک / بازی اسپرانکی جدید / {topic} اسپرانکی / اسپرانکی طولانی آپارات"],
+        "اسپرانکی / بازی اسپرانکی جدید / اسپرانکی {topic} / ویدیو جدید اسپرانکی",
+        "اسپرانکی ترسناک / بازی اسپرانکی جدید / {topic} اسپرانکی / اسپرانکی طولانی"],
         "tags": ["اسپرانکی", "بازی اسپرانکی", "اسپرانکی جدید", "اسپرنکی", "sprunki"]},
     "روبلاکس": {"templates": [
-        "روبلاکس : بازی روبلاکس جدید : {topic} در روبلاکس : ویدیو جدید روبلاکس آپارات",
-        "روبلاکس طولانی : بازی روبلاکس جدید : {topic} : گیم پلی روبلاکس آپارات"],
-        "tags": ["روبلاکس", "بازی روبلاکس", "روبلاکس جدید", "روبلاکس آپارات", "roblox"]},
+        "روبلاکس : بازی روبلاکس جدید : {topic} در روبلاکس : ویدیو جدید روبلاکس",
+        "روبلاکس طولانی : بازی روبلاکس جدید : {topic} : گیم پلی روبلاکس"],
+        "tags": ["روبلاکس", "بازی روبلاکس", "روبلاکس جدید", "گیم پلی روبلاکس", "roblox"]},
     "باب اسفنجی": {"templates": [
-        "باب اسفنجی، کارتون باب اسفنجی جدید، باب اسفنجی {topic}، برنامه کودک باب اسفنجی آپارات",
+        "باب اسفنجی، کارتون باب اسفنجی جدید، باب اسفنجی {topic}، برنامه کودک باب اسفنجی",
         "باب اسفنجی جدید، بازی باب اسفنجی، {topic} باب اسفنجی، کارتون جدید باب اسفنجی"],
         "tags": ["باب اسفنجی", "باباسفنجی", "کارتون باب اسفنجی", "برنامه کودک", "spongebob"]},
     "پینکی": {"templates": [
-        "پینکی, پینکی و آرین, کارتون پینکی جدید, {topic} پینکی, برنامه کودک آپارات",
+        "پینکی, پینکی و آرین, کارتون پینکی جدید, {topic} پینکی, برنامه کودک",
         "پینکی جدید, بازی پینکی جدید, پینکی و آرین {topic}, کارتون جدید پینکی"],
         "tags": ["پینکی", "پینکی و آرین", "کارتون پینکی", "بازی پینکی", "pinky"]},
     "سونیک": {"templates": [
-        "سونیک; کارتون سونیک جدید; {topic} سونیک; انیمیشن سونیک آپارات",
+        "سونیک; کارتون سونیک جدید; {topic} سونیک; انیمیشن سونیک",
         "سونیک جدید; انیمیشن سونیک جدید; سونیک {topic}; کارتون جدید سونیک"],
         "tags": ["سونیک", "کارتون سونیک", "انیمیشن سونیک", "سونیک جدید", "sonic"]},
     "وندا": {"templates": [
-        "وندا :: بازی وندا جدید :: {topic} وندا :: ویدیو جدید وندا آپارات",
+        "وندا :: بازی وندا جدید :: {topic} وندا :: ویدیو جدید وندا",
         "وندا ترسناک :: بازی وندا جدید :: شخصیت وندا {topic} :: برنامه کودک وندا"],
         "tags": ["وندا", "وندی", "بازی وندا", "وندا ترسناک", "wenda"]},
     "ماشین بازی": {"templates": [
-        "ماشین بازی جدید کارتون ماشین بازی {topic} برنامه کودک ماشین بازی آپارات"],
+        "ماشین بازی جدید کارتون ماشین بازی {topic} برنامه کودک ماشین بازی"],
         "tags": ["ماشین بازی", "کارتون ماشین", "برنامه کودک", "ماشین بازی جدید", "car cartoon"]},
 }
 KINDS = ("بازی", "کارتون", "انیمیشن", "ترانه", "چالش", "آموزش", "ویدیو")
@@ -812,7 +823,7 @@ Return ONLY a JSON object with keys: series, topic, kind, alt_spelling, latin, s
 
 def plain(x, words=8):
     """خروجی جمینای: بدون لاتین، علامت و جداکننده."""
-    x = clean_words(x)
+    x = clean_words(x).replace("آپارات", " ")
     x = re.sub(r"[A-Za-z#_،,;؛:/|()\[\]{}\-\n]+", " ", x)
     return " ".join(x.split()[:words])
 
@@ -821,8 +832,8 @@ def auto_formula(kw, kind, alt, latin):
     """سری تازه: همون ساختار فرمول؛ جداکننده برای هر اسم همیشه یکیه."""
     sep = AUTO_SEPS[sum(map(ord, kw)) % len(AUTO_SEPS)]
     k = "" if (kind == "ویدیو" or kind in kw) else kind + " "
-    t = sep.join([kw, f"{k}{kw} جدید", "{topic} " + kw, f"ویدیو جدید {kw} آپارات"])
-    tags = [kw, f"{kw} جدید", f"{k}{kw}" if k else f"{kw} کودکانه", alt or f"{kw} آپارات", latin or "برنامه کودک"]
+    t = sep.join([kw, f"{k}{kw} جدید", "{topic} " + kw, f"ویدیو جدید {kw}"])
+    tags = [kw, f"{kw} جدید", f"{k}{kw}" if k else f"{kw} کودکانه", alt or f"ویدیو {kw}", latin or "برنامه کودک"]
     return {"templates": [t], "tags": tags}
 
 
@@ -899,16 +910,26 @@ def formula_fields(f, caption, cats, open_lists, cover_path, cover_caption):
             tags.append(t)
     out["tags"] = tags
     if DESC_AI and not out.get("description"):
-        body = " ".join(clean_words(ai.get(k) or "").strip() for k in ("sentence1", "sentence2")).strip()
+        body = " ".join(clean_words(ai.get(k) or "").replace("آپارات", "").strip() for k in ("sentence1", "sentence2")).strip()
         who = f"کانال {BRAND}" if BRAND else "کانال ما"
         hashtags = " ".join("#" + t.replace(" ", "_") for t in tags)
-        out["description"] = (f"{body}\n{who} هر روز ویدیو جدید در آپارات دارد؛ لایک و کامنت بذارید و اعلان‌ها رو روشن کنید.\n{hashtags}")
+        out["description"] = (f"{body}\n{who} هر روز ویدیو جدید دارد؛ لایک و کامنت بذارید و اعلان‌ها رو روشن کنید.\n{hashtags}")
     out["category"] = closest(out.get("category") or str(ai.get("category") or ""), cats) or out.get("category", "")
     pl = str(ai.get("playlist") or "")
     out["playlist"] = closest(pl, list(open_lists)) if open_lists and pl else ""
     if not out["category"]:
         raise RuntimeError("جمینای دسته رو انتخاب نکرد")
     return out
+
+
+def no_aparat(t):
+    """کلمه‌ی «آپارات» (و #آپارات و _آپارات) از متنِ ساخته‌شده حذف می‌شه."""
+    t = re.sub(r"#آپارات(?![آ-ی_])[ \t]*\n?", "", str(t or ""))
+    t = re.sub(r"(?<![آ-ی])(?:در|توی)[ \t]+آپارات(?![آ-ی])", "", t)
+    t = re.sub(r"[ \t_]*آپارات(?![آ-ی])", "", t)
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    t = re.sub(r"([-،,/:;؛])(?:[ \t]+\1)+", r"\1", t)  # عبارتِ خالی‌شده: جداکننده‌ی دوتایی یکی می‌شه
+    return re.sub(r"(?m)^[ \t\-،,/:;؛]+|[ \t\-،,/:;؛]+$", "", t).strip()
 
 
 def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
@@ -920,6 +941,12 @@ def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""
         if out.get(k):
             out[k] = clean_words(out[k])
     out["tags"] = list(dict.fromkeys(clean_words(t) for t in out["tags"]))
+    if ONVAN_PRO or ONVAN_MAX:  # پرو و پرو مکس: بدون «آپارات»؛ چیزی که خود کاربر نوشته دست نمی‌خوره
+        if not f.get("title"):
+            out["title"] = no_aparat(drop_word(out.get("title", ""), []))
+        if not f.get("description") and out.get("description"):
+            out["description"] = no_aparat(out["description"])
+        out["tags"] = list(dict.fromkeys(x for x in (t if t in f["tags"] else no_aparat(t) for t in out["tags"]) if x))
     if out.get("title"):
         out["title"] = fit_title(out["title"])
     if FILTERED["hit"]:
