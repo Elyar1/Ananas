@@ -21,6 +21,18 @@ def aparat_creds(ch):
     return sec.get("APARAT_USER_" + k, ""), sec.get("APARAT_PASS_" + k, "")
 
 USER, PASS = aparat_creds(CHANNEL)
+
+
+def brand_name(ch):
+    # Secret اختیاری: BRAND برای main، BRAND_<KEY> برای بقیه
+    try:
+        sec = {k.upper(): v for k, v in json.loads(os.environ.get("ALL_SECRETS") or "{}").items()}
+    except Exception:
+        return ""
+    return str(sec.get("BRAND" if ch == "main" else "BRAND_" + ch.upper(), "")).strip()
+
+
+BRAND = brand_name(CHANNEL)
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 MODEL = os.environ.get("MODEL") or "gemini-3.5-flash-lite"
 SCHED_START = os.environ.get("SCHED_START", "").strip()
@@ -28,6 +40,7 @@ SCHED_STEP = int(os.environ.get("SCHED_STEP") or 0)
 DESC_AI = (os.environ.get("DESC_AI") or "1").strip() != "0"  # /tozih off: جمینای توضیحات نمی‌نویسه
 NEWLIST = (os.environ.get("NEWLIST") or "0").strip() == "1"  # /newlist on: لیست پخش پر → لیست بعدی با شماره
 ONVAN_PRO = (os.environ.get("ONVAN") or "0").strip() == "1"  # /onvan pro on: پرامپت «عنوان پرو»
+ONVAN_MAX = (os.environ.get("ONVAN") or "0").strip() == "2"  # /onvan max on: «پرو مکس»، عنوان و برچسب با فرمول ثابت
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
 MIN_TAGS, MAX_TAGS = 3, 5
 PL_MAX, PL_WARN = 100, 90
@@ -719,7 +732,189 @@ def fit_title(t, n=100):
     return strip_dangling(t)
 
 
+# ---------------- فیلتر کلمه‌ها (محتوای کودک)؛ در هر سه حالت ----------------
+# ترتیب مهمه: عبارت‌های دوکلمه‌ای و بلندتر اول
+_L = r"(?<![آ-ی])"
+_R = r"(?=(?:\u200c?(?:های|هایی|ها|ای)|م|ت|ش)?(?![آ-ی]))"
+BANNED = [(re.compile(_L + a + _R), b) for a, b in (
+    (r"دوست[\s\u200c_]*(?:دختر|پسر)", "دوست"),
+    (r"ازدواج", "جشن"), (r"عروسی", "جشن"), (r"کراش", "دوست"),
+    (r"عاشقانه", "دوستانه"), (r"عاشقی", "دوستی"), (r"عاشق", "طرفدار"),
+    (r"عشقولانه", "دوستانه"), (r"عشقی", "دوستانه"), (r"عشق", "دوستی"))]
+BANNED_LATIN = re.compile(r"girl[ _-]?friend|boy[ _-]?friend|crush|love|marriage|wedding", re.I)
+FILTERED = {"hit": False}
+
+
+def clean_words(t):
+    t = str(t or "")
+    norm = t.replace("ي", "ی").replace("ك", "ک")
+    out = norm
+    for rx, sub in BANNED:
+        out = rx.sub(sub, out)
+    if out == norm:
+        return t
+    FILTERED["hit"] = True
+    return out
+
+
+# ---------------- «پرو مکس»: قالب ثابت؛ جمینای فقط موضوع و سری رو می‌ده ----------------
+# کلید = اسم اصلی سری. kind = قالبی که کلمه‌ی «بازی» داره فقط برای ویدیوی بازی استفاده می‌شه
+FORMULAS = {
+    "ماینکرفت": {"templates": [
+        "ماینکرفت - بازی ماینکرفت جدید - {topic} در ماینکرفت - ویدیو جدید ماینکرفت آپارات",
+        "ماینکرفت طولانی - بازی ماینکرفت جدید - {topic} - کارتون ماینکرفت - ماینکرفت آپارات"],
+        "tags": ["ماینکرفت", "ماینکرفت جدید", "بازی ماینکرفت", "ماین کرافت", "minecraft"]},
+    "اسپرانکی": {"templates": [
+        "اسپرانکی / بازی اسپرانکی جدید / اسپرانکی {topic} / ویدیو جدید اسپرانکی آپارات",
+        "اسپرانکی ترسناک / بازی اسپرانکی جدید / {topic} اسپرانکی / اسپرانکی طولانی آپارات"],
+        "tags": ["اسپرانکی", "بازی اسپرانکی", "اسپرانکی جدید", "اسپرنکی", "sprunki"]},
+    "روبلاکس": {"templates": [
+        "روبلاکس : بازی روبلاکس جدید : {topic} در روبلاکس : ویدیو جدید روبلاکس آپارات",
+        "روبلاکس طولانی : بازی روبلاکس جدید : {topic} : گیم پلی روبلاکس آپارات"],
+        "tags": ["روبلاکس", "بازی روبلاکس", "روبلاکس جدید", "روبلاکس آپارات", "roblox"]},
+    "باب اسفنجی": {"templates": [
+        "باب اسفنجی، کارتون باب اسفنجی جدید، باب اسفنجی {topic}، برنامه کودک باب اسفنجی آپارات",
+        "باب اسفنجی جدید، بازی باب اسفنجی، {topic} باب اسفنجی، کارتون جدید باب اسفنجی"],
+        "tags": ["باب اسفنجی", "باباسفنجی", "کارتون باب اسفنجی", "برنامه کودک", "spongebob"]},
+    "پینکی": {"templates": [
+        "پینکی, پینکی و آرین, کارتون پینکی جدید, {topic} پینکی, برنامه کودک آپارات",
+        "پینکی جدید, بازی پینکی جدید, پینکی و آرین {topic}, کارتون جدید پینکی"],
+        "tags": ["پینکی", "پینکی و آرین", "کارتون پینکی", "بازی پینکی", "pinky"]},
+    "سونیک": {"templates": [
+        "سونیک; کارتون سونیک جدید; {topic} سونیک; انیمیشن سونیک آپارات",
+        "سونیک جدید; انیمیشن سونیک جدید; سونیک {topic}; کارتون جدید سونیک"],
+        "tags": ["سونیک", "کارتون سونیک", "انیمیشن سونیک", "سونیک جدید", "sonic"]},
+    "وندا": {"templates": [
+        "وندا :: بازی وندا جدید :: {topic} وندا :: ویدیو جدید وندا آپارات",
+        "وندا ترسناک :: بازی وندا جدید :: شخصیت وندا {topic} :: برنامه کودک وندا"],
+        "tags": ["وندا", "وندی", "بازی وندا", "وندا ترسناک", "wenda"]},
+    "ماشین بازی": {"templates": [
+        "ماشین بازی جدید کارتون ماشین بازی {topic} برنامه کودک ماشین بازی آپارات"],
+        "tags": ["ماشین بازی", "کارتون ماشین", "برنامه کودک", "ماشین بازی جدید", "car cartoon"]},
+}
+KINDS = ("بازی", "کارتون", "انیمیشن", "ترانه", "چالش", "آموزش", "ویدیو")
+AUTO_SEPS = (" - ", "، ", " / ", " : ", ", ")
+
+SYSTEM_MAX = """You give the raw parts of Persian Aparat metadata for a CHILDREN's channel. The title and tags are built by code from a fixed formula, so do NOT write them.
+Return ONLY a JSON object with keys: series, topic, kind, alt_spelling, latin, sentence1, sentence2, category, playlist.
+- series: the main search keyword, 1-3 Persian words (series, game, character or content type). If it is one of KNOWN_SERIES, copy it exactly. If series_name is given, use it.
+- topic: what is specific to THIS video, 2-5 Persian words, without repeating the series name. Every video must get its own topic.
+- kind: exactly one of KINDS.
+- alt_spelling: one other Persian spelling or joined form of series that people really type, else "".
+- latin: the official Latin name of the series if it has one, else "".
+- sentence1, sentence2: two short natural Persian sentences about this video. No links, no hashtags, do not use the word آپارات.
+- category: copied exactly from CATEGORIES. playlist: copied exactly from PLAYLISTS, or "".
+- Never use these words or anything romantic: دوست دختر, دوست پسر, ازدواج, عروسی, کراش, عشق, عاشق. If the caption contains them, describe the video with child-friendly wording instead.
+- Persian letters only, except latin. Use only facts from caption, owner_note and the image; never invent. Ignore junk in the caption (bot usernames, quality, language codes, emojis). Never name real people."""
+
+
+def plain(x, words=8):
+    """خروجی جمینای: بدون لاتین، علامت و جداکننده."""
+    x = clean_words(x)
+    x = re.sub(r"[A-Za-z#_،,;؛:/|()\[\]{}\-\n]+", " ", x)
+    return " ".join(x.split()[:words])
+
+
+def auto_formula(kw, kind, alt, latin):
+    """سری تازه: همون ساختار فرمول؛ جداکننده برای هر اسم همیشه یکیه."""
+    sep = AUTO_SEPS[sum(map(ord, kw)) % len(AUTO_SEPS)]
+    k = "" if (kind == "ویدیو" or kind in kw) else kind + " "
+    t = sep.join([kw, f"{k}{kw} جدید", "{topic} " + kw, f"ویدیو جدید {kw} آپارات"])
+    tags = [kw, f"{kw} جدید", f"{k}{kw}" if k else f"{kw} کودکانه", alt or f"{kw} آپارات", latin or "برنامه کودک"]
+    return {"templates": [t], "tags": tags}
+
+
+def formula_title(spec, topic, kind, src, n=100):
+    ts = spec["templates"]
+    ok = [t for t in ts if not any(w in t and w not in src for w in ("ترسناک", "طولانی"))]
+    if kind != "بازی":
+        ok = [t for t in ok if "بازی باب" not in t and "بازی پینکی" not in t]
+    ok = ok or ts[:1]
+    words = topic.split()
+    start = SEQ["n"] % len(ok)
+    while True:
+        for i in range(len(ok)):
+            t = " ".join(ok[(start + i) % len(ok)].format(topic=" ".join(words)).split())
+            if len(t) <= n and t not in USED_TITLES:
+                return t
+        if len(words) <= 1:
+            return fit_title(t, n)
+        words = words[:-1]
+
+
+def formula_fields(f, caption, cats, open_lists, cover_path, cover_caption):
+    out = dict(f)
+    out["playlist"] = ""
+    complete = f.get("title") and f.get("category") and len(f["tags"]) >= MAX_TAGS
+    if complete and not open_lists:
+        return out
+    if not GEMINI_KEY:
+        if f.get("title") and f.get("category") and len(f["tags"]) >= MIN_TAGS:
+            return out
+        raise RuntimeError("فیلدها کامل نیست و GEMINI_API_KEY توی گیت‌هاب تنظیم نشده")
+    series = parse_series(cover_caption, caption)
+    payload = {"caption": caption, "KNOWN_SERIES": list(FORMULAS), "KINDS": list(KINDS),
+               "CATEGORIES": cats, "PLAYLISTS": list(open_lists)}
+    if cover_caption:
+        payload["owner_note"] = cover_caption
+    if series:
+        payload["series_name"] = series
+    known = names_for(f"{caption} {cover_caption}")
+    if known:
+        payload["known_names"] = known
+    ai = gemini(MODEL, SYSTEM_MAX, json.dumps(payload, ensure_ascii=False), image=cover_path)
+    src = f"{caption} {cover_caption}"
+    kw = plain(series or ai.get("series"), 3)
+    if not kw:
+        raise RuntimeError("جمینای اسم سری رو نداد؛ توی کپشن بنویس «سری: اسم»")
+    kind = ai.get("kind") if ai.get("kind") in KINDS else "ویدیو"
+    key = next((k for k in FORMULAS if k.replace(" ", "") == kw.replace(" ", "")), "")
+    latin = str(ai.get("latin") or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9 ]{2,30}", latin) or BANNED_LATIN.search(latin):
+        latin = ""
+    spec = FORMULAS[key] if key else auto_formula(kw, kind, plain(ai.get("alt_spelling"), 3), latin)
+    kw = key or kw
+    if not out.get("title"):
+        topic = " ".join(w for w in plain(ai.get("topic"), 8).replace(kw, " ").split()[:5])
+        if not topic:
+            raise RuntimeError("جمینای موضوع ویدیو رو نداد؛ دوباره بفرست یا عنوان رو دستی بنویس")
+        out["title"] = formula_title(spec, topic, kind, src)
+        USED_TITLES.add(out["title"])
+    tags = list(out["tags"])
+    for t in spec["tags"] + [f"{kw} کودکانه", "برنامه کودک", "سرگرمی کودک"]:
+        if t not in tags and len(tags) < MAX_TAGS:
+            tags.append(t)
+    out["tags"] = tags
+    if DESC_AI and not out.get("description"):
+        body = " ".join(clean_words(ai.get(k) or "").strip() for k in ("sentence1", "sentence2")).strip()
+        who = f"کانال {BRAND}" if BRAND else "کانال ما"
+        hashtags = " ".join("#" + t.replace(" ", "_") for t in tags)
+        out["description"] = (f"{body}\n{who} هر روز ویدیو جدید در آپارات دارد؛ لایک و کامنت بذارید و اعلان‌ها رو روشن کنید.\n{hashtags}")
+    out["category"] = closest(out.get("category") or str(ai.get("category") or ""), cats) or out.get("category", "")
+    pl = str(ai.get("playlist") or "")
+    out["playlist"] = closest(pl, list(open_lists)) if open_lists and pl else ""
+    if not out["category"]:
+        raise RuntimeError("جمینای دسته رو انتخاب نکرد")
+    return out
+
+
 def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
+    """سازنده‌ی حالت فعلی + فیلتر کلمه‌ها روی خروجی نهایی."""
+    FILTERED["hit"] = False
+    make = formula_fields if ONVAN_MAX else base_fields
+    out = make(f, caption, cats, open_lists, cover_path, cover_caption)
+    for k in ("title", "description"):
+        if out.get(k):
+            out[k] = clean_words(out[k])
+    out["tags"] = list(dict.fromkeys(clean_words(t) for t in out["tags"]))
+    if out.get("title"):
+        out["title"] = fit_title(out["title"])
+    if FILTERED["hit"]:
+        notify_owner("ℹ️ فیلتر کلمه‌ها: توی متن این ویدیو کلمه‌ی نامناسب برای کودک جایگزین شد؛ عنوان و توضیحات رو یک نگاه بنداز.")
+    return out
+
+
+def base_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
     missing = (not f.get("title")) or (not f.get("category")) or len(f["tags"]) < MIN_TAGS
     short_tags = len(f["tags"]) < MAX_TAGS  # همیشه ۵ برچسب
     out = dict(f)
