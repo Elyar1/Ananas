@@ -1855,7 +1855,80 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
             if pth and os.path.exists(pth):
                 os.remove(pth)
 
+# ---------------- /voice: نمونه‌ی صداهای edge-tts با فیلتر ffmpeg؛ فقط برای مالک ----------------
+VOICE_TEXT = "سلام بچه‌ها! امروز می‌خوایم با هم یه قلعه‌ی بزرگ بسازیم. آماده‌اید؟ پس بزن بریم!"
+DILARA, FARID = "fa-IR-DilaraNeural", "fa-IR-FaridNeural"
+
+
+def _pitch(f):
+    """زیر و بمی و رنگ صدا با هم عوض می‌شه، سرعت گفتار ثابت می‌مونه."""
+    return f"aresample=24000,asetrate={int(24000 * f)},aresample=24000,atempo={1 / f:.4f}"
+
+
+# (اسم فارسی، صدا، سرعت، فیلتر ffmpeg)
+VOICES = (
+    ("دلآرا معمولی", DILARA, "+0%", ""),
+    ("فرید معمولی", FARID, "+0%", ""),
+    ("دختربچه ملایم", DILARA, "+0%", _pitch(1.15)),
+    ("دختربچه", DILARA, "+0%", _pitch(1.28) + ",treble=g=2"),
+    ("پسربچه", FARID, "+0%", _pitch(1.35) + ",treble=g=2"),
+    ("کوچولوی آروم", DILARA, "-12%", _pitch(1.22) + ",lowpass=f=8000"),
+    ("قهرمان کارتونی پرانرژی", DILARA, "+15%", _pitch(1.22) + ",treble=g=4,acompressor"),
+    ("سنجاب بامزه", DILARA, "+0%", _pitch(1.55)),
+    ("غول مهربون", FARID, "-8%", _pitch(0.75) + ",bass=g=5"),
+    ("هیولای غار", FARID, "-10%", _pitch(0.72) + ",aecho=0.8:0.7:90|180:0.35|0.2"),
+    ("پدربزرگ", FARID, "-18%", _pitch(0.88) + ",vibrato=f=5.5:d=0.18"),
+    ("مادربزرگ", DILARA, "-18%", _pitch(0.9) + ",vibrato=f=6:d=0.2"),
+    ("ربات", DILARA, "+0%", "afftfilt=real='hypot(re,im)':imag='0':win_size=512:overlap=0.75,volume=1.4"),
+    ("آدم‌فضایی", DILARA, "+0%", _pitch(1.12) + ",flanger=delay=5:depth=4:speed=0.6"),
+    ("قصه‌گوی گرم", FARID, "-10%", _pitch(0.94) + ",bass=g=3,aecho=0.8:0.5:40:0.15"),
+    ("بی‌سیم", FARID, "+0%", "highpass=f=400,lowpass=f=3000,acompressor,volume=1.5"),
+    ("زیر آب", DILARA, "+0%", "lowpass=f=900,tremolo=f=7:d=0.5,volume=1.8"),
+)
+
+
+def voice_demo():
+    notify("🎙 در حال ساخت نمونه‌ی صداها...")
+    if not ensure_ffmpeg():
+        return notify("❌ ffmpeg نصب نشد؛ " + (FF["reason"] or ""))
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "edge-tts"],
+                       capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        return notify("❌ نصب edge-tts نشد: " + (r.stderr or "")[-300:])
+    sent, raw_cache, last = 0, {}, ""
+    for n, (name, voice, rate, flt) in enumerate(VOICES, 1):
+        raw, out = raw_cache.get((voice, rate)), f"voice_{n:02d}.mp3"
+        try:
+            if not raw:
+                raw = f"voice_raw_{len(raw_cache)}.mp3"
+                r = subprocess.run([sys.executable, "-m", "edge_tts", "--voice", voice, f"--rate={rate}",
+                                    "--text", VOICE_TEXT, "--write-media", raw], capture_output=True, text=True, timeout=90)
+                if r.returncode != 0:
+                    raise RuntimeError("edge-tts: " + (r.stderr or "").strip()[-200:])
+                raw_cache[(voice, rate)] = raw
+            cmd = [FF["ffmpeg"], "-y", "-loglevel", "error", "-i", raw] + (["-af", flt] if flt else []) + ["-b:a", "96k", out]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+            if r.returncode != 0:
+                raise RuntimeError("ffmpeg: " + (r.stderr or "")[-200:])
+            with open(out, "rb") as fh:
+                res = requests.post(API + "/sendAudio", data={"chat_id": OWNER, "title": f"{n}) {name}", "caption": f"{n}) {name}"},
+                                    files={"audio": (out, fh, "audio/mpeg")}, timeout=60)
+            sent += 1 if res.json().get("ok") else 0
+        except Exception as e:
+            last = f"{type(e).__name__}: {str(e)[:250]}"
+            if n == 1:
+                break  # سرویس در دسترس نیست؛ بقیه رو امتحان نکن
+        finally:
+            if os.path.exists(out):
+                os.remove(out)
+    for raw in raw_cache.values():
+        os.remove(raw)
+    notify(f"✅ {sent} از {len(VOICES)} نمونه فرستاده شد. شماره‌ی هرکدوم که خوشت اومد رو بگو." + (f"\n⚠️ آخرین خطا: {last}" if last else ""))
+
+
 def main():
+    if "voice" in _OPTS[1:]:
+        return voice_demo()
     start_fetch(*ITEMS[0])  # دانلود اولی هم‌زمان با لاگین و خوندن لیست‌ها
     resolve_chat(ITEMS[0][0])  # گیرنده‌ی پیام‌ها = چت فرستنده‌ی ویدیو
     if not (USER and PASS):
