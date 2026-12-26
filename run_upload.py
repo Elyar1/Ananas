@@ -33,14 +33,31 @@ def brand_name(ch):
 
 
 BRAND = brand_name(CHANNEL)
+
+
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
+
+
+def channel_gemini_key(ch):
+    # Secret اختیاری GEMINI_KEY_<KEY>؛ اگه نباشه همون GEMINI_API_KEY
+    try:
+        sec = {k.upper(): v for k, v in json.loads(os.environ.get("ALL_SECRETS") or "{}").items()}
+    except Exception:
+        return GEMINI_KEY
+    return str(sec.get("GEMINI_KEY_" + ch.upper(), "")).strip() or GEMINI_KEY
+
+
+GEMINI_KEY = channel_gemini_key(CHANNEL)
+
 MODEL = os.environ.get("MODEL") or "gemini-3.5-flash-lite"
 SCHED_START = os.environ.get("SCHED_START", "").strip()
 SCHED_STEP = int(os.environ.get("SCHED_STEP") or 0)
 DESC_AI = (os.environ.get("DESC_AI") or "1").strip() != "0"  # /tozih off: جمینای توضیحات نمی‌نویسه
 NEWLIST = (os.environ.get("NEWLIST") or "0").strip() == "1"  # /newlist on: لیست پخش پر → لیست بعدی با شماره
-ONVAN_PRO = (os.environ.get("ONVAN") or "0").strip() == "1"  # /onvan pro on: پرامپت «عنوان پرو»
-ONVAN_MAX = (os.environ.get("ONVAN") or "0").strip() == "2"  # /onvan max on: «پرو مکس»، عنوان و برچسب با فرمول ثابت
+_OPTS = (os.environ.get("ONVAN") or "0").strip().split("+")  # مثلاً «2+sub»: حالت عنوان و گزینه‌ی زیرنویس
+SUB_ON = "sub" in _OPTS[1:]  # /sub on
+ONVAN_PRO = _OPTS[0] == "1"  # /onvan pro on: پرامپت «عنوان پرو»
+ONVAN_MAX = _OPTS[0] == "2"  # /onvan max on: «پرو مکس»، عنوان و برچسب با فرمول ثابت
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
 MIN_TAGS, MAX_TAGS = 3, 5
 PL_MAX, PL_WARN = 100, 90
@@ -648,29 +665,52 @@ def image_parts(path):
     except Exception:
         return []
 
-def gemini_text(model, system, user, image=None):
+TEXT_FALLBACK = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash")  # سهمیه‌ی هر مدل جداست
+
+
+def gemini_post(model, body, timeout=90):
+    """یک درخواست؛ خطای موقتی سرور گوگل یا شبکه چند بار دوباره تلاش می‌شه."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    if model.startswith("gemma"):
-        body = {"contents": [{"role": "user", "parts": [{"text": system + "\n\n" + user}]}]}
-    else:
-        body = {"systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}] + image_parts(image)}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}}
-    waits = (5, 15, 30)  # خطای موقتی سرور گوگل (۵۰۰/۵۰۳/۵۰۴) یا قطعی شبکه: چند بار دوباره تلاش
+    waits = (5, 15, 30)
     r = None
     for attempt in range(len(waits) + 1):
         try:
-            r = requests.post(url, headers={"x-goog-api-key": GEMINI_KEY}, json=body, timeout=90)
+            r = requests.post(url, headers={"x-goog-api-key": GEMINI_KEY}, json=body, timeout=timeout)
         except requests.exceptions.RequestException:
             r = None
         if (r is None or r.status_code in (500, 502, 503, 504)) and attempt < len(waits):
             time.sleep(waits[attempt])
             continue
         break
+    return r
+
+
+def gemini_text(model, system, user, image=None):
+    """اگه سهمیه‌ی مدل انتخابی تموم شده باشه، با همون کلید مدل بعدی امتحان می‌شه."""
+    for m in dict.fromkeys((model,) + TEXT_FALLBACK):
+        try:
+            return gemini_text_one(m, system, user, image)
+        except QuotaError:
+            print("gemini quota, next model")
+    raise QuotaError("سهمیه‌ی رایگان همه‌ی مدل‌ها برای این کلید پر شده؛ حدود ۱۱:۳۰ صبح تهران دوباره بفرست")
+
+
+class QuotaError(RuntimeError):
+    pass
+
+
+def gemini_text_one(model, system, user, image=None):
+    if model.startswith("gemma"):
+        body = {"contents": [{"role": "user", "parts": [{"text": system + "\n\n" + user}]}]}
+    else:
+        body = {"systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": user}] + image_parts(image)}],
+                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}}
+    r = gemini_post(model, body)
     if r is None:
         raise RuntimeError("به سرور Gemini وصل نشد؛ چند دقیقه بعد دوباره بفرست")
     if r.status_code == 429:
-        raise RuntimeError("سقف رایگان این مدل پر شده؛ با /models مدل دیگه‌ای انتخاب کن یا فیلدها رو دستی بنویس")
+        raise QuotaError("سقف رایگان این مدل پر شده")
     if r.status_code in (500, 502, 503, 504):
         raise RuntimeError(f"سرور Gemini شلوغه ({r.status_code}) و بعد از ۴ بار تلاش جواب نداد؛ "
                            "چند دقیقه بعد دوباره بفرست یا با /models مدل دیگه‌ای انتخاب کن")
@@ -1604,6 +1644,112 @@ def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=No
                 pass
 
 
+# ---------------- زیرنویس فارسی (/sub on): جمینای صدا رو ترجمه می‌کنه، ffmpeg روی ویدیو می‌چسبونه ----------------
+SYSTEM_SUB = """You subtitle a CHILDREN's video in Persian. Listen to the audio and translate ALL speech into natural, simple Persian.
+Return ONLY a JSON object {"subs":[{"start":12.3,"end":14.8,"text":"..."}]}.
+start and end are seconds from the beginning of the audio, in order, without overlap. One short sentence per item, at most 60 characters, at most 6 seconds.
+No speech means an empty list; do not invent lines and do not transcribe song lyrics.
+Never use romantic words (دوست دختر، دوست پسر، ازدواج، عروسی، کراش، عشق، عاشق); reword them for children."""
+
+
+def to_seconds(v):
+    try:
+        out = 0.0
+        for part in str(v).strip().split(":"):
+            out = out * 60 + float(part)
+        return out
+    except ValueError:
+        return -1.0
+
+
+def make_srt(items, duration=0):
+    """لیست جمینای رو به متن SRT تبدیل می‌کنه؛ مورد خراب یا بیرون از ویدیو حذف می‌شه."""
+    rows = []
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        a, b = to_seconds(it.get("start")), to_seconds(it.get("end"))
+        text = clean_words(" ".join(str(it.get("text") or "").split()))
+        if text and a >= 0 and b > a and (not duration or a < duration):
+            rows.append([a, min(b, a + 8), text])
+    rows.sort(key=lambda r: r[0])
+    for i in range(len(rows) - 1):
+        rows[i][1] = min(rows[i][1], rows[i + 1][0])
+
+    def stamp(x):
+        ms = int(round(x * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+    # \u200f: جهت راست‌به‌چپ، تا نقطه و علامت سر جاشون بمونن
+    return "".join(f"{n}\n{stamp(a)} --> {stamp(b)}\n\u200f{t}\n\n" for n, (a, b, t) in enumerate(rows, 1))
+
+
+def ensure_fa_font():
+    if not shutil.which("fc-list"):
+        return
+    if not subprocess.run(["fc-list", ":lang=fa"], capture_output=True, text=True).stdout.strip():
+        subprocess.run(["sudo", "-n", "apt-get", "install", "-y", "-qq", "--no-install-recommends", "fonts-dejavu-core"],
+                       capture_output=True, timeout=600)
+
+
+def add_subtitles(path, tag=""):
+    """خروجی: مسیر فایل زیرنویس‌دار، یا خود path اگه حرفی توی ویدیو نبود. خطا یعنی این ویدیو آپلود نشه."""
+    if not GEMINI_KEY:
+        raise RuntimeError("برای زیرنویس کلید Gemini لازمه")
+    if not ensure_ffmpeg():
+        raise RuntimeError("ffmpeg نصب نشد؛ زیرنویس ممکن نیست")
+    ensure_fa_font()
+    base = os.path.splitext(os.path.basename(path))[0]
+    audio, srt, out = base + "_a.mp3", base + "_fa.srt", base + "_sub.mp4"
+    try:
+        r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio],
+                           capture_output=True, timeout=600)
+        if r.returncode != 0:
+            notify(f"{tag}ℹ️ ویدیو صدا نداره؛ بدون زیرنویس آپلود می‌شه.")
+            return path
+        if os.path.getsize(audio) > 14_000_000:
+            raise RuntimeError("برای زیرنویس، ویدیو باید کوتاه‌تر از حدود ۳۵ دقیقه باشه")
+        with open(audio, "rb") as fh:
+            data = base64.b64encode(fh.read()).decode()
+        body = {"systemInstruction": {"parts": [{"text": SYSTEM_SUB}]},
+                "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "audio/mpeg", "data": data}}]}],
+                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
+        items, quota = None, 0
+        for m in ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+            r = gemini_post(m, body, timeout=300)
+            if r is not None and r.status_code == 429:
+                quota += 1
+                continue
+            try:
+                r.raise_for_status()
+                t = "".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"])
+                items = parse_json_loose(t)["subs"]
+                break
+            except Exception as e:
+                print("subtitle model failed", type(e).__name__)
+        if items is None:
+            raise QuotaError("سهمیه‌ی زیرنویس پر شده؛ حدود ۱۱:۳۰ صبح تهران دوباره بفرست" if quota else "جمینای زیرنویس رو نساخت؛ دوباره بفرست")
+        text = make_srt(items, probe_duration(path))
+        if not text:
+            if items:
+                raise RuntimeError("زمان‌بندی زیرنویس خراب بود؛ دوباره بفرست")
+            notify(f"{tag}ℹ️ حرفی توی ویدیو نبود؛ بدون زیرنویس آپلود می‌شه.")
+            return path
+        with open(srt, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-vf",
+                            f"subtitles={srt}:force_style='Fontsize=18,Outline=2,MarginV=24'",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                            "-c:a", "copy", "-movflags", "+faststart", out], capture_output=True, timeout=2400)
+        if r.returncode != 0:
+            raise RuntimeError("چسبوندن زیرنویس با ffmpeg شکست خورد")
+        return out
+    finally:
+        for p in (audio, srt):
+            if os.path.exists(p):
+                os.remove(p)
+
+
 def process(ctx, idx, total, mid, cid, proc, start_next):
     """یک آیتم صف: دانلود از تلگرام، برش به فصل‌ها (اگه فصل داشت)، آپلود هر ویدیو. خروجی: (تعداد موفق، تعداد ویدیوهای این آیتم)"""
     tag = f"[{idx}/{S.total}] "
@@ -1645,7 +1791,16 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
             else:
                 notify(f"{tag}⚠️ ffmpeg نصب نشد؛ ویدیو بدون برش آپلود می‌شه.\nدلیل: {FF['reason'] or 'نامشخص'}")
         if not chapters:
-            ok = upload_video(ctx, path, f, caption, cover_path, cover_caption, meta["size"])
+            up, size = path, meta["size"]
+            if SUB_ON:
+                S.set(idx, "ساخت زیرنویس", 0.05)
+                up = add_subtitles(path, tag)
+                size = os.path.getsize(up) if up != path else size
+            try:
+                ok = upload_video(ctx, up, f, caption, cover_path, cover_caption, size)
+            finally:
+                if up != path and os.path.exists(up):
+                    os.remove(up)
             S.done += 1
             S.frac = 0.0
             return (1 if ok else 0), 1
@@ -1672,7 +1827,12 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 fp["title"], fp["description"] = "", ""  # عنوان و توضیحات هر بخش از اسم فصل ساخته می‌شه
                 note = (base_note + f"\nOriginal video caption (series name and hashtags): {caption[:300]}"
                         + f"\nThis video is part {k} of {n_parts} of a longer video. Its own chapter title is: {c['title']}").strip()
-                ok = upload_video(ctx, part_path, fp, c["title"], part_cover, note, os.path.getsize(part_path), part=(k, n_parts))
+                up = add_subtitles(part_path, tag) if SUB_ON else part_path
+                try:
+                    ok = upload_video(ctx, up, fp, c["title"], part_cover, note, os.path.getsize(up), part=(k, n_parts))
+                finally:
+                    if up != part_path and os.path.exists(up):
+                        os.remove(up)
                 ok_n += 1 if ok else 0
             except Exception as e:
                 print("stage failed: split part")
