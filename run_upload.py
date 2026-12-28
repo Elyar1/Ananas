@@ -1788,11 +1788,12 @@ def whisper_lines(audio):
 
 
 SYSTEM_DUB = """You localize a CHILDREN's video into Persian. You get the audio of one part and numbered lines with timings (from speech recognition, may contain mistakes).
-Return ONLY a JSON object {"speakers":[{"id":"S1","type":"man","note":"short description of the voice"}],"lines":[{"i":0,"s":"S1","m":"happy","fa":"..."}]}.
+Return ONLY a JSON object {"speakers":[{"id":"S1","gender":"male","type":"man","note":"short description of the voice"}],"lines":[{"i":0,"s":"S1","m":"happy","fa":"..."}]}.
 - One entry in lines for EVERY input i. fa: COLLOQUIAL spoken Persian as in a real cartoon dub (می‌خوام, نمی‌شه, بریم), never bookish; lively, with interjections where the original has them, and punctuation (! ? …) that guides intonation. Short enough to be said within the line's seconds.
 - m: the mood of the line, one of excited, happy, question, sad, angry, calm, whisper, neutral.
 - s: who is speaking, decided by listening. The same person or character always gets the same id. Reuse ids from known_speakers.
-- type: one of man, woman, boy, girl, narrator, big, cartoon.
+- gender: female or male, judged separately and carefully for each voice. Girls and boys sound alike: use the words, names and how others address them as clues too. Do not merge a female and a male voice into one speaker.
+- type: one of man, woman, boy, girl, narrator, big, cartoon. A female cartoon character is girl or woman, never cartoon.
 - If a line is singing or not speech, set fa to "".
 - Never use romantic words (دوست دختر، دوست پسر، ازدواج، عروسی، کراش، عشق، عاشق)."""
 
@@ -1879,7 +1880,10 @@ def assign_voices(lines, speakers):
             if DUB == "one":
                 out[sp] = 15
                 continue
-            t = str(speakers.get(sp, {}).get("type") or "narrator")
+            info = speakers.get(sp, {})
+            t = str(info.get("type") or "narrator")
+            if str(info.get("gender")).lower() == "female" and t not in ("girl", "woman"):
+                t = "woman" if t in ("man", "narrator") else "girl"  # صدای زنانه هیچ‌وقت صدای مردانه نمی‌گیره
             opts = VOICE_BY_TYPE.get(t, VOICE_BY_TYPE["narrator"])
             out[sp] = opts[used.get(t, 0) % len(opts)]
             used[t] = used.get(t, 0) + 1
@@ -2260,7 +2264,7 @@ VOICES = (
 
 
 # در دوبله تغییر زیروبمی ملایم‌تره تا صدا رباتی نشه (نمونه‌های /voice دست نمی‌خورن)
-DUB_SOFT = {4: 1.14, 5: 1.18, 19: 0.93, 3: 1.08, 9: 0.86, 8: 1.3, 18: 1.3}
+DUB_SOFT = {4: 1.22, 5: 1.18, 19: 0.93, 3: 1.08, 9: 0.86, 8: 1.3, 18: 1.3}
 
 
 def voice_demo():
