@@ -1,4 +1,4 @@
-import os, re, sys, json, time, base64, wave, importlib, atexit, difflib, random, shutil, subprocess, threading, datetime as dt
+import os, re, sys, json, time, base64, wave, importlib, traceback, atexit, difflib, random, shutil, subprocess, threading, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -1768,7 +1768,14 @@ def whisper_lines(audio):
         importlib.invalidate_caches()
         from faster_whisper import WhisperModel
     model = WhisperModel(os.environ.get("WHISPER_MODEL") or "base", device="cpu", compute_type="int8", cpu_threads=2)
-    segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True, beam_size=1,
+    # صدا رو خود ffmpeg باز می‌کنه و آرایه می‌ده؛ کتابخونه‌ی PyAV (منبع رایج خطای ناسازگاری) دور زده می‌شه
+    import numpy as np
+    r = subprocess.run([FF["ffmpeg"], "-loglevel", "error", "-i", audio, "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+                       capture_output=True, timeout=900)
+    if r.returncode != 0:
+        raise RuntimeError("خوندن صدا با ffmpeg شکست خورد")
+    pcm = np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768.0
+    segments, _ = model.transcribe(pcm, word_timestamps=True, vad_filter=True, beam_size=1,
                                    condition_on_previous_text=False)
     words = [(w.start, w.end, w.word) for sg in segments for w in (sg.words or [])]
     return group_words(words)
@@ -1978,8 +1985,9 @@ def add_subtitles(path, tag=""):
         try:
             lines = whisper_lines(audio)
         except Exception as e:
-            print("whisper failed", type(e).__name__)
-            notify(f"{tag}⚠️ Whisper کار نکرد ({type(e).__name__})؛ با جمینای ادامه می‌دم.")
+            tb = traceback.extract_tb(e.__traceback__)
+            where = " > ".join(f"{os.path.basename(x.filename)}:{x.lineno}" for x in tb[-3:])
+            notify(f"{tag}⚠️ Whisper کار نکرد ({type(e).__name__}: {str(e)[:200]} | {where})؛ با جمینای ادامه می‌دم.")
             engine, lines = "Gemini", None
         t_heard = time.time() - t_start
         if lines is None:
