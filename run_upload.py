@@ -1,4 +1,4 @@
-import os, re, sys, json, time, base64, atexit, difflib, random, shutil, subprocess, threading, datetime as dt
+import os, re, sys, json, time, base64, wave, importlib, atexit, difflib, random, shutil, subprocess, threading, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -56,6 +56,7 @@ DESC_AI = (os.environ.get("DESC_AI") or "1").strip() != "0"  # /tozih off: جم�
 NEWLIST = (os.environ.get("NEWLIST") or "0").strip() == "1"  # /newlist on: لیست پخش پر → لیست بعدی با شماره
 _OPTS = (os.environ.get("ONVAN") or "0").strip().split("+")  # مثلاً «2+sub»: حالت عنوان و گزینه‌ی زیرنویس
 SUB_ON = "sub" in _OPTS[1:]  # /sub on
+DUB = "multi" if "dub" in _OPTS[1:] else "one" if "dub1" in _OPTS[1:] else ""  # /dub on | /dub one
 ONVAN_PRO = _OPTS[0] == "1"  # /onvan pro on: پرامپت «عنوان پرو»
 ONVAN_MAX = _OPTS[0] == "2"  # /onvan max on: «پرو مکس»، عنوان و برچسب با فرمول ثابت
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
@@ -1646,8 +1647,9 @@ def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=No
 
 # ---------------- زیرنویس فارسی (/sub on): جمینای صدا رو ترجمه می‌کنه، ffmpeg روی ویدیو می‌چسبونه ----------------
 SYSTEM_SUB = """You subtitle a CHILDREN's video in Persian. Listen to the audio and translate ALL speech into natural, simple Persian.
-Return ONLY a JSON object {"subs":[{"start":12.3,"end":14.8,"text":"..."}]}.
-start and end are seconds from the beginning of the audio, in order, without overlap. One short sentence per item, at most 60 characters, at most 6 seconds.
+Return ONLY a JSON object {"subs":[{"start":"00:12.3","end":"00:14.8","text":"..."}]}.
+start and end are strings in MM:SS.s format from the beginning of this audio clip, in order, without overlap.
+Cover the WHOLE clip up to its very end; never stop early and never skip spoken sentences. One short sentence per item, at most 60 characters, at most 6 seconds.
 No speech means an empty list; do not invent lines and do not transcribe song lyrics.
 Never use romantic words (دوست دختر، دوست پسر، ازدواج، عروسی، کراش، عشق، عاشق); reword them for children."""
 
@@ -1692,61 +1694,332 @@ def ensure_fa_font():
                        capture_output=True, timeout=600)
 
 
-def add_subtitles(path, tag=""):
-    """خروجی: مسیر فایل زیرنویس‌دار، یا خود path اگه حرفی توی ویدیو نبود. خطا یعنی این ویدیو آپلود نشه."""
-    if not GEMINI_KEY:
-        raise RuntimeError("برای زیرنویس کلید Gemini لازمه")
-    if not ensure_ffmpeg():
-        raise RuntimeError("ffmpeg نصب نشد؛ زیرنویس ممکن نیست")
-    ensure_fa_font()
-    base = os.path.splitext(os.path.basename(path))[0]
-    audio, srt, out = base + "_a.mp3", base + "_fa.srt", base + "_sub.mp4"
-    try:
-        r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio],
-                           capture_output=True, timeout=600)
-        if r.returncode != 0:
-            notify(f"{tag}ℹ️ ویدیو صدا نداره؛ بدون زیرنویس آپلود می‌شه.")
-            return path
-        if os.path.getsize(audio) > 14_000_000:
-            raise RuntimeError("برای زیرنویس، ویدیو باید کوتاه‌تر از حدود ۳۵ دقیقه باشه")
-        with open(audio, "rb") as fh:
-            data = base64.b64encode(fh.read()).decode()
-        body = {"systemInstruction": {"parts": [{"text": SYSTEM_SUB}]},
-                "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "audio/mpeg", "data": data}}]}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
-        items, quota = None, 0
+def split_points(audio, duration, low=45, high=90):
+    """نقطه‌های برش صدا: وسط یک سکوت بین ۴۵ تا ۹۰ ثانیه، تا جمله از وسط نصف نشه."""
+    r = subprocess.run([FF["ffmpeg"], "-hide_banner", "-i", audio, "-af", "silencedetect=noise=-30dB:d=0.35", "-f", "null", "-"],
+                       capture_output=True, text=True, timeout=300)
+    a = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr or "")]
+    b = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr or "")]
+    mids = [(x + y) / 2 for x, y in zip(a, b)]
+    points = [0.0]
+    while duration - points[-1] > high:
+        start = points[-1]
+        ok = [m for m in mids if start + low <= m <= start + high]
+        points.append(ok[-1] if ok else start + 75)
+    return points + [duration]
+
+
+def sub_request(path, dead):
+    """زیرنویس یک تکه‌ی صدا. dead: مدل‌هایی که سهمیه‌شون تموم شده (دوباره امتحان نمی‌شن)."""
+    with open(path, "rb") as fh:
+        data = base64.b64encode(fh.read()).decode()
+    body = {"systemInstruction": {"parts": [{"text": SYSTEM_SUB}]},
+            "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "audio/mpeg", "data": data}}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
+    for attempt in range(2):
         for m in ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+            if m in dead:
+                continue
             r = gemini_post(m, body, timeout=300)
             if r is not None and r.status_code == 429:
-                quota += 1
-                continue
+                if attempt == 0:
+                    time.sleep(20)  # شاید فقط سقف دقیقه‌ای باشه
+                    r = gemini_post(m, body, timeout=300)
+                if r is not None and r.status_code == 429:
+                    dead.add(m)
+                    continue
             try:
                 r.raise_for_status()
                 t = "".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"])
-                items = parse_json_loose(t)["subs"]
-                break
+                return parse_json_loose(t)["subs"]
             except Exception as e:
                 print("subtitle model failed", type(e).__name__)
-        if items is None:
-            raise QuotaError("سهمیه‌ی زیرنویس پر شده؛ حدود ۱۱:۳۰ صبح تهران دوباره بفرست" if quota else "جمینای زیرنویس رو نساخت؛ دوباره بفرست")
-        text = make_srt(items, probe_duration(path))
-        if not text:
-            if items:
-                raise RuntimeError("زمان‌بندی زیرنویس خراب بود؛ دوباره بفرست")
-            notify(f"{tag}ℹ️ حرفی توی ویدیو نبود؛ بدون زیرنویس آپلود می‌شه.")
-            return path
-        with open(srt, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-vf",
-                            f"subtitles={srt}:force_style='Fontsize=18,Outline=2,MarginV=24'",
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                            "-c:a", "copy", "-movflags", "+faststart", out], capture_output=True, timeout=2400)
+    if len(dead) == 3:
+        raise QuotaError("سهمیه‌ی زیرنویس پر شده؛ حدود ۱۱:۳۰ صبح تهران دوباره بفرست")
+    raise RuntimeError("جمینای زیرنویس یک تکه رو نساخت؛ دوباره بفرست")
+
+
+# ---------------- Whisper (زمان‌بندی) + جمینای (ترجمه و گوینده) + edge-tts (دوبله) ----------------
+def pip_install(pkg):
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", pkg],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError(f"نصب {pkg} نشد: {(r.stderr or '')[-200:]}")
+
+
+def group_words(words, max_dur=6.0, max_words=12):
+    """کلمه‌های زمان‌دار Whisper رو به جمله‌های کوتاه تبدیل می‌کنه (سر نقطه، مکث یا طول زیاد)."""
+    lines, cur = [], []
+    for i, (a, b, w) in enumerate(words):
+        cur.append((a, b, w))
+        nxt = words[i + 1][0] if i + 1 < len(words) else None
+        if (nxt is None or nxt - b > 0.6 or w.strip().endswith((".", "?", "!", "…"))
+                or len(cur) >= max_words or b - cur[0][0] >= max_dur):
+            lines.append({"start": cur[0][0], "end": cur[-1][1], "src": "".join(x[2] for x in cur).strip()})
+            cur = []
+    return lines
+
+
+def whisper_lines(audio):
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        pip_install("faster-whisper")
+        importlib.invalidate_caches()
+        from faster_whisper import WhisperModel
+    model = WhisperModel(os.environ.get("WHISPER_MODEL") or "base", device="cpu", compute_type="int8", cpu_threads=2)
+    segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True, beam_size=1,
+                                   condition_on_previous_text=False)
+    words = [(w.start, w.end, w.word) for sg in segments for w in (sg.words or [])]
+    return group_words(words)
+
+
+SYSTEM_DUB = """You localize a CHILDREN's video into Persian. You get the audio of one part and numbered lines with timings (from speech recognition, may contain mistakes).
+Return ONLY a JSON object {"speakers":[{"id":"S1","type":"man","note":"short description of the voice"}],"lines":[{"i":0,"s":"S1","fa":"..."}]}.
+- One entry in lines for EVERY input i. fa: natural spoken Persian, short enough to be said within the line's seconds.
+- s: who is speaking, decided by listening. The same person or character always gets the same id. Reuse ids from known_speakers.
+- type: one of man, woman, boy, girl, narrator, big, cartoon.
+- If a line is singing or not speech, set fa to "".
+- Never use romantic words (دوست دختر، دوست پسر، ازدواج، عروسی، کراش، عشق، عاشق)."""
+
+
+def gemini_audio_json(system, audio, extra, dead):
+    with open(audio, "rb") as fh:
+        data = base64.b64encode(fh.read()).decode()
+    body = {"systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": extra}, {"inlineData": {"mimeType": "audio/mpeg", "data": data}}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
+    for m in ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+        if m in dead:
+            continue
+        r = gemini_post(m, body, timeout=300)
+        if r is not None and r.status_code == 429:
+            time.sleep(20)  # شاید فقط سقف دقیقه‌ای باشه
+            r = gemini_post(m, body, timeout=300)
+            if r is not None and r.status_code == 429:
+                dead.add(m)
+                continue
+        try:
+            r.raise_for_status()
+            return parse_json_loose("".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"]))
+        except Exception as e:
+            print("audio model failed", type(e).__name__)
+    if len(dead) == 3:
+        raise QuotaError("سهمیه‌ی ترجمه پر شده؛ حدود ۱۱:۳۰ صبح تهران دوباره بفرست")
+    raise RuntimeError("جمینای ترجمه رو نساخت؛ دوباره بفرست")
+
+
+def translate_lines(audio, lines):
+    """ترجمه + تشخیص گوینده، در بسته‌های حداکثر ۶ دقیقه‌ای؛ فهرست گوینده‌ها بین بسته‌ها منتقل می‌شه."""
+    speakers, dead, i = {}, set(), 0
+    while i < len(lines):
+        j = i + 1
+        while j < len(lines) and j - i < 100 and lines[j]["end"] - lines[i]["start"] <= 360:
+            j += 1
+        t0 = max(lines[i]["start"] - 0.2, 0)
+        piece = os.path.splitext(audio)[0] + "_t.mp3"
+        r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-ss", f"{t0:.2f}", "-i", audio,
+                            "-t", f"{lines[j - 1]['end'] - t0 + 0.2:.2f}", "-c", "copy", piece], capture_output=True, timeout=300)
         if r.returncode != 0:
-            raise RuntimeError("چسبوندن زیرنویس با ffmpeg شکست خورد")
+            raise RuntimeError("برش صدا شکست خورد")
+        try:
+            todo = list(range(i, j))
+            for _ in range(2):  # جا افتاده‌ها یک بار دیگه پرسیده می‌شن
+                extra = json.dumps({"known_speakers": list(speakers.values()), "lines": [
+                    {"i": k, "from": round(lines[k]["start"] - t0, 1), "seconds": round(lines[k]["end"] - lines[k]["start"], 1),
+                     "heard": lines[k]["src"]} for k in todo]}, ensure_ascii=False)
+                out = gemini_audio_json(SYSTEM_DUB, piece, extra, dead)
+                for sp in out.get("speakers") or []:
+                    if isinstance(sp, dict) and sp.get("id"):
+                        speakers.setdefault(str(sp["id"]), sp)
+                for it in out.get("lines") or []:
+                    k = it.get("i") if isinstance(it, dict) else None
+                    if k in todo:
+                        lines[k]["text"] = clean_words(" ".join(str(it.get("fa") or "").split()))
+                        lines[k]["speaker"] = str(it.get("s") or "S1")
+                        todo.remove(k)
+                if not todo:
+                    break
+            if len(todo) > max(1, (j - i) // 10):
+                raise RuntimeError(f"ترجمه ناقص بود ({len(todo)} جمله جا افتاد)؛ دوباره بفرست")
+        finally:
+            if os.path.exists(piece):
+                os.remove(piece)
+        i = j
+    return speakers
+
+
+# صدای هر نوع گوینده؛ عدد = شماره‌ی نمونه‌ی /voice. گوینده‌ی دوم از همون نوع، صدای بعدی لیست رو می‌گیره
+VOICE_BY_TYPE = {"narrator": (15, 1), "man": (2, 15), "woman": (1, 3), "boy": (5, 19), "girl": (4, 3),
+                 "big": (19, 9), "cartoon": (18, 8)}
+
+
+def assign_voices(lines, speakers):
+    """برای هر گوینده یک بار صدا انتخاب می‌شه و تا آخر ویدیو همون می‌مونه."""
+    used, out = {}, {}
+    for x in lines:
+        sp = x.get("speaker", "S1")
+        if sp not in out:
+            if DUB == "one":
+                out[sp] = 15
+                continue
+            t = str(speakers.get(sp, {}).get("type") or "narrator")
+            opts = VOICE_BY_TYPE.get(t, VOICE_BY_TYPE["narrator"])
+            out[sp] = opts[used.get(t, 0) % len(opts)]
+            used[t] = used.get(t, 0) + 1
+    return out
+
+
+def make_dub_track(lines, voices, duration, base):
+    """هر جمله با edge-tts ساخته و سر زمان خودش گذاشته می‌شه؛ خروجی یک wav هم‌طول ویدیو."""
+    try:
+        import edge_tts  # noqa: F401
+    except ImportError:
+        pip_install("edge-tts")
+    rate = 24000
+    buf = bytearray(int(duration * rate) * 2)
+    mp3, raw = base + "_l.mp3", base + "_l.raw"
+    todo = [x for x in lines if x.get("text")]
+    failed, cursor = 0, 0.0
+    for n, x in enumerate(todo):
+        _, voice, speed, flt = VOICES[voices[x.get("speaker", "S1")] - 1]
+        ok = False
+        for _ in range(3):
+            r = subprocess.run([sys.executable, "-m", "edge_tts", "--voice", voice, f"--rate={speed}",
+                                "--text", x["text"], "--write-media", mp3], capture_output=True, timeout=90)
+            if r.returncode == 0:
+                ok = True
+                break
+            time.sleep(3)
+        if not ok:
+            failed += 1
+            continue
+        trim = "silenceremove=start_periods=1:start_threshold=-45dB"
+        chain = (flt + "," if flt else "") + trim
+
+        def render(af):
+            r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", mp3, "-af", af, "-ac", "1",
+                                "-ar", str(rate), "-f", "s16le", raw], capture_output=True, timeout=90)
+            if r.returncode != 0:
+                raise RuntimeError("ساخت صدای جمله با ffmpeg شکست خورد")
+            with open(raw, "rb") as fh:
+                return fh.read()
+
+        start = max(x["start"], cursor)  # دو جمله روی هم نمی‌افتن
+        nxt = todo[n + 1]["start"] if n + 1 < len(todo) else duration
+        room = max(nxt - start, 0.8)
+        pcm = render(chain)
+        need = len(pcm) / 2 / rate / room
+        if need > 1.02:  # جا نمی‌شه: کمی تندتر
+            pcm = render(chain + f",atempo={min(need, 1.45):.3f}")
+        a = int(start * rate) * 2
+        pcm = pcm[:max(len(buf) - a, 0)]
+        buf[a:a + len(pcm)] = pcm
+        cursor = start + len(pcm) / 2 / rate
+    for f_ in (mp3, raw):
+        if os.path.exists(f_):
+            os.remove(f_)
+    if not todo or failed > max(1, len(todo) // 10):
+        raise RuntimeError(f"دوبله ساخته نشد ({failed} از {len(todo)} جمله خطا داد)")
+    path = base + "_dub.wav"
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(buf))
+    return path
+
+
+def gemini_sub_lines(audio, base, duration):
+    """راه پشتیبان وقتی Whisper کار نکنه: خود جمینای تکه‌تکه گوش می‌ده (بدون تشخیص گوینده)."""
+    points, items, dead = split_points(audio, duration), [], set()
+    for i in range(len(points) - 1):
+        t0, t1 = points[i], points[i + 1]
+        piece = f"{base}_a{i}.mp3"
+        try:
+            r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-ss", f"{t0:.2f}", "-i", audio,
+                                "-t", f"{t1 - t0:.2f}", "-c", "copy", piece], capture_output=True, timeout=300)
+            if r.returncode != 0:
+                raise RuntimeError("برش صدا شکست خورد")
+            for it in sub_request(piece, dead):
+                if not isinstance(it, dict):
+                    continue
+                x, y = to_seconds(it.get("start")), to_seconds(it.get("end"))
+                if 0 <= x < t1 - t0 and y > x:
+                    items.append({"start": x + t0, "end": min(y, t1 - t0) + t0,
+                                  "text": clean_words(it.get("text") or ""), "speaker": "S1"})
+        finally:
+            if os.path.exists(piece):
+                os.remove(piece)
+    return items
+
+
+def add_subtitles(path, tag=""):
+    """زیرنویس و/یا دوبله. خروجی: فایل تازه، یا خود path اگه حرفی نبود. خطا یعنی این ویدیو آپلود نشه."""
+    if not GEMINI_KEY:
+        raise RuntimeError("برای زیرنویس و دوبله کلید Gemini لازمه")
+    if not ensure_ffmpeg():
+        raise RuntimeError("ffmpeg نصب نشد")
+    if SUB_ON:
+        ensure_fa_font()
+    base = os.path.splitext(os.path.basename(path))[0]
+    audio, srt, out, dubwav = base + "_a.mp3", base + "_fa.srt", base + "_loc.mp4", None
+    t_start = time.time()
+    try:
+        r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio],
+                           capture_output=True, timeout=900)
+        if r.returncode != 0:
+            notify(f"{tag}ℹ️ ویدیو صدا نداره؛ بدون تغییر آپلود می‌شه.")
+            return path
+        duration = probe_duration(audio) or probe_duration(path)
+        if not duration:
+            raise RuntimeError("مدت ویدیو خونده نشد")
+        engine, speakers = "Whisper", {}
+        try:
+            lines = whisper_lines(audio)
+        except Exception as e:
+            print("whisper failed", type(e).__name__)
+            notify(f"{tag}⚠️ Whisper کار نکرد ({type(e).__name__})؛ با جمینای ادامه می‌دم.")
+            engine, lines = "Gemini", None
+        t_heard = time.time() - t_start
+        if lines is None:
+            lines = gemini_sub_lines(audio, base, duration)
+        elif lines:
+            speakers = translate_lines(audio, lines)
+        items = [x for x in lines if x.get("text")]
+        if not items:
+            notify(f"{tag}ℹ️ حرفی توی ویدیو پیدا نشد؛ بدون تغییر آپلود می‌شه.")
+            return path
+        voices = assign_voices(items, speakers) if DUB else {}
+        if DUB:
+            dubwav = make_dub_track(items, voices, duration, base)
+        notify(f"{tag}📝 {engine}: {len(items)} جمله، تا {fmt_ts(int(items[-1]['end']))} از {fmt_ts(int(duration))}"
+               + (f"\n🎙 گوینده‌ها: {len(voices)} (صداهای {'، '.join(str(v) for v in voices.values())})" if DUB else "")
+               + f"\n⏱ تشخیص گفتار {int(t_heard)} ثانیه، کل آماده‌سازی تا اینجا {int(time.time() - t_start)} ثانیه")
+        vf = []
+        if SUB_ON:
+            with open(srt, "w", encoding="utf-8") as fh:
+                fh.write(make_srt(items, duration))
+            vf = ["-vf", f"subtitles={srt}:force_style='Fontsize=18,Outline=2,MarginV=24'",
+                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+        cmd = [FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path]
+        if DUB:
+            # صدای اصلی فقط موقع حرف زدن دوبله کم می‌شه
+            mix = ("[1:a]aresample=48000,asplit=2[key][voice];[0:a]aresample=48000,volume=0.6[orig];"
+                   "[orig][key]sidechaincompress=threshold=0.015:ratio=20:attack=15:release=350[bg];"
+                   "[bg][voice]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
+            cmd += ["-i", dubwav, "-filter_complex", mix, "-map", "0:v:0", "-map", "[a]"]
+            cmd += vf or ["-c:v", "copy"]
+            cmd += ["-c:a", "aac", "-b:a", "160k"]
+        else:
+            cmd += vf + ["-c:a", "copy"]
+        r = subprocess.run(cmd + ["-movflags", "+faststart", out], capture_output=True, timeout=5400)
+        if r.returncode != 0:
+            raise RuntimeError("ساخت ویدیوی نهایی با ffmpeg شکست خورد")
         return out
     finally:
-        for p in (audio, srt):
-            if os.path.exists(p):
+        for p in (audio, srt, dubwav):
+            if p and os.path.exists(p):
                 os.remove(p)
 
 
@@ -1792,8 +2065,8 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 notify(f"{tag}⚠️ ffmpeg نصب نشد؛ ویدیو بدون برش آپلود می‌شه.\nدلیل: {FF['reason'] or 'نامشخص'}")
         if not chapters:
             up, size = path, meta["size"]
-            if SUB_ON:
-                S.set(idx, "ساخت زیرنویس", 0.05)
+            if SUB_ON or DUB:
+                S.set(idx, "زیرنویس / دوبله", 0.05)
                 up = add_subtitles(path, tag)
                 size = os.path.getsize(up) if up != path else size
             try:
@@ -1827,7 +2100,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 fp["title"], fp["description"] = "", ""  # عنوان و توضیحات هر بخش از اسم فصل ساخته می‌شه
                 note = (base_note + f"\nOriginal video caption (series name and hashtags): {caption[:300]}"
                         + f"\nThis video is part {k} of {n_parts} of a longer video. Its own chapter title is: {c['title']}").strip()
-                up = add_subtitles(part_path, tag) if SUB_ON else part_path
+                up = add_subtitles(part_path, tag) if (SUB_ON or DUB) else part_path
                 try:
                     ok = upload_video(ctx, up, fp, c["title"], part_cover, note, os.path.getsize(up), part=(k, n_parts))
                 finally:
@@ -1884,6 +2157,8 @@ VOICES = (
     ("قصه‌گوی گرم", FARID, "-10%", _pitch(0.94) + ",bass=g=3,aecho=0.8:0.5:40:0.15"),
     ("بی‌سیم", FARID, "+0%", "highpass=f=400,lowpass=f=3000,acompressor,volume=1.5"),
     ("زیر آب", DILARA, "+0%", "lowpass=f=900,tremolo=f=7:d=0.5,volume=1.8"),
+    ("پرانرژی جیغ‌جیغو", FARID, "+22%", _pitch(1.6) + ",vibrato=f=7:d=0.08,treble=g=5,acompressor"),
+    ("دوست تنبل و بامزه", FARID, "-14%", _pitch(0.86) + ",vibrato=f=4:d=0.12,bass=g=4"),
 )
 
 
