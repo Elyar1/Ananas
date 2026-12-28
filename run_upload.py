@@ -1910,7 +1910,10 @@ def tts_all(jobs, parallel=4):
         await asyncio.gather(*(one(*j) for j in jobs))
         return done
 
-    return asyncio.run(run())
+    # مرورگر (Playwright) توی همین رشته یک حلقه‌ی async باز داره؛ صداسازی باید توی رشته‌ی جدا اجرا بشه
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(1) as ex:
+        return ex.submit(lambda: asyncio.run(run())).result()
 
 
 DUCK, BED = 0.03, 0.5  # صدای اصلی موقع مکالمه / بقیه‌ی وقت‌ها (۱ یعنی دست‌نخورده)
