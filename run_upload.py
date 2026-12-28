@@ -1760,6 +1760,9 @@ def group_words(words, max_dur=6.0, max_words=12):
     return lines
 
 
+WHISPER = {}  # مدل بار شده؛ برای ویدیوهای بعدی همون اجرا
+
+
 def whisper_lines(audio):
     try:
         from faster_whisper import WhisperModel
@@ -1767,7 +1770,10 @@ def whisper_lines(audio):
         pip_install("faster-whisper")
         importlib.invalidate_caches()
         from faster_whisper import WhisperModel
-    model = WhisperModel(os.environ.get("WHISPER_MODEL") or "base", device="cpu", compute_type="int8", cpu_threads=2)
+    name = os.environ.get("WHISPER_MODEL") or "base"
+    if name not in WHISPER:
+        WHISPER[name] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=2)
+    model = WHISPER[name]
     # صدا رو خود ffmpeg باز می‌کنه و آرایه می‌ده؛ کتابخونه‌ی PyAV (منبع رایج خطای ناسازگاری) دور زده می‌شه
     import numpy as np
     r = subprocess.run([FF["ffmpeg"], "-loglevel", "error", "-i", audio, "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
@@ -1775,15 +1781,16 @@ def whisper_lines(audio):
     if r.returncode != 0:
         raise RuntimeError("خوندن صدا با ffmpeg شکست خورد")
     pcm = np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768.0
-    segments, _ = model.transcribe(pcm, word_timestamps=True, vad_filter=True, beam_size=1,
+    segments, _ = model.transcribe(pcm, word_timestamps=True, vad_filter=True, beam_size=1, temperature=0,
                                    condition_on_previous_text=False)
     words = [(w.start, w.end, w.word) for sg in segments for w in (sg.words or [])]
     return group_words(words)
 
 
 SYSTEM_DUB = """You localize a CHILDREN's video into Persian. You get the audio of one part and numbered lines with timings (from speech recognition, may contain mistakes).
-Return ONLY a JSON object {"speakers":[{"id":"S1","type":"man","note":"short description of the voice"}],"lines":[{"i":0,"s":"S1","fa":"..."}]}.
-- One entry in lines for EVERY input i. fa: natural spoken Persian, short enough to be said within the line's seconds.
+Return ONLY a JSON object {"speakers":[{"id":"S1","type":"man","note":"short description of the voice"}],"lines":[{"i":0,"s":"S1","m":"happy","fa":"..."}]}.
+- One entry in lines for EVERY input i. fa: COLLOQUIAL spoken Persian as in a real cartoon dub (می‌خوام, نمی‌شه, بریم), never bookish; lively, with interjections where the original has them, and punctuation (! ? …) that guides intonation. Short enough to be said within the line's seconds.
+- m: the mood of the line, one of excited, happy, question, sad, angry, calm, whisper, neutral.
 - s: who is speaking, decided by listening. The same person or character always gets the same id. Reuse ids from known_speakers.
 - type: one of man, woman, boy, girl, narrator, big, cartoon.
 - If a line is singing or not speech, set fa to "".
@@ -1820,6 +1827,7 @@ def translate_lines(audio, lines):
     """ترجمه + تشخیص گوینده، در بسته‌های حداکثر ۶ دقیقه‌ای؛ فهرست گوینده‌ها بین بسته‌ها منتقل می‌شه."""
     speakers, dead, i = {}, set(), 0
     while i < len(lines):
+        progress(f"ترجمه {i} از {len(lines)} جمله", 0.15 + 0.15 * i / len(lines))
         j = i + 1
         while j < len(lines) and j - i < 100 and lines[j]["end"] - lines[i]["start"] <= 360:
             j += 1
@@ -1844,6 +1852,7 @@ def translate_lines(audio, lines):
                     if k in todo:
                         lines[k]["text"] = clean_words(" ".join(str(it.get("fa") or "").split()))
                         lines[k]["speaker"] = str(it.get("s") or "S1")
+                        lines[k]["mood"] = str(it.get("m") or "neutral")
                         todo.remove(k)
                 if not todo:
                     break
@@ -1877,6 +1886,73 @@ def assign_voices(lines, speakers):
     return out
 
 
+def tts_all(jobs, parallel=4):
+    """jobs: [(متن، صدا، سرعت، فایل، زیروبمی)]؛ خروجی: اسم فایل‌هایی که ساخته شدن."""
+    import asyncio
+    import edge_tts
+
+    async def run():
+        sem, done = asyncio.Semaphore(parallel), set()
+
+        async def one(text, voice, speed, out, pitch="+0Hz"):
+            async with sem:
+                for _ in range(3):
+                    try:
+                        await asyncio.wait_for(edge_tts.Communicate(text, voice, rate=speed, pitch=pitch).save(out), 60)
+                        done.add(out)
+                        if len(done) % 10 == 0:
+                            progress(f"صداسازی {len(done)} از {len(jobs)}", 0.3 + 0.4 * len(done) / len(jobs))
+                        return
+                    except Exception as e:
+                        print("tts failed", type(e).__name__)
+                        await asyncio.sleep(2)
+
+        await asyncio.gather(*(one(*j) for j in jobs))
+        return done
+
+    return asyncio.run(run())
+
+
+DUCK, BED = 0.03, 0.5  # صدای اصلی موقع مکالمه / بقیه‌ی وقت‌ها (۱ یعنی دست‌نخورده)
+PROG = {"fn": None}  # نوار وضعیت زنده
+
+
+def progress(label, frac):
+    if PROG["fn"]:
+        PROG["fn"](label, frac)
+
+
+def make_envelope(lines, duration, path, rate=48000):
+    """فایل «ضریب بلندی»: در بازه‌ی حرف‌ها DUCK و بقیه BED، با لبه‌ی نرم."""
+    import numpy as np
+    env = np.full(int(duration * rate) + rate, BED, dtype=np.float32)
+    ramp = int(0.15 * rate)
+    for x in lines:
+        if not x.get("text"):
+            continue  # آواز و غیرگفتار کم نمی‌شه
+        a, b = int(x["start"] * rate), int(max(x["end"], x.get("dub_end", 0)) * rate)
+        lo, hi = max(a - ramp, 0), min(b + ramp, len(env))
+        if hi <= lo:
+            continue
+        part = np.full(hi - lo, DUCK, dtype=np.float32)
+        n = min(ramp, len(part) // 2)
+        if n:
+            part[:n] = np.linspace(BED, DUCK, n, dtype=np.float32)
+            part[-n:] = np.linspace(DUCK, BED, n, dtype=np.float32)
+        env[lo:hi] = np.minimum(env[lo:hi], part)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        for i in range(0, len(env), rate * 30):
+            w.writeframes((env[i:i + rate * 30] * 32767).astype(np.int16).tobytes())
+
+
+# لحن هر جمله: (درصد سرعت، هرتز زیر و بمی)
+MOODS = {"excited": (8, 12), "happy": (4, 8), "question": (0, 6), "sad": (-10, -8), "angry": (6, -4),
+         "calm": (-6, -2), "whisper": (-8, -4), "neutral": (0, 0)}
+
+
 def make_dub_track(lines, voices, duration, base):
     """هر جمله با edge-tts ساخته و سر زمان خودش گذاشته می‌شه؛ خروجی یک wav هم‌طول ویدیو."""
     try:
@@ -1885,20 +1961,20 @@ def make_dub_track(lines, voices, duration, base):
         pip_install("edge-tts")
     rate = 24000
     buf = bytearray(int(duration * rate) * 2)
-    mp3, raw = base + "_l.mp3", base + "_l.raw"
+    raw = base + "_l.raw"
     todo = [x for x in lines if x.get("text")]
+    jobs = []
+    for n, x in enumerate(todo):
+        v = VOICES[voices[x.get("speaker", "S1")] - 1]
+        dr, dp = MOODS.get(x.get("mood"), (0, 0))
+        jobs.append((x["text"], v[1], f"{int(v[2].rstrip('%')) + dr:+d}%", f"{base}_l{n}.mp3", f"{dp:+d}Hz"))
+    made = tts_all(jobs)
     failed, cursor = 0, 0.0
     for n, x in enumerate(todo):
-        _, voice, speed, flt = VOICES[voices[x.get("speaker", "S1")] - 1]
-        ok = False
-        for _ in range(3):
-            r = subprocess.run([sys.executable, "-m", "edge_tts", "--voice", voice, f"--rate={speed}",
-                                "--text", x["text"], "--write-media", mp3], capture_output=True, timeout=90)
-            if r.returncode == 0:
-                ok = True
-                break
-            time.sleep(3)
-        if not ok:
+        num = voices[x.get("speaker", "S1")]
+        flt = _pitch(DUB_SOFT[num]) if num in DUB_SOFT else VOICES[num - 1][3]
+        mp3 = jobs[n][3]
+        if mp3 not in made:
             failed += 1
             continue
         trim = "silenceremove=start_periods=1:start_threshold=-45dB"
@@ -1923,7 +1999,8 @@ def make_dub_track(lines, voices, duration, base):
         pcm = pcm[:max(len(buf) - a, 0)]
         buf[a:a + len(pcm)] = pcm
         cursor = start + len(pcm) / 2 / rate
-    for f_ in (mp3, raw):
+        x["dub_end"] = cursor
+    for f_ in [j[3] for j in jobs] + [raw]:
         if os.path.exists(f_):
             os.remove(f_)
     if not todo or failed > max(1, len(todo) // 10):
@@ -1983,50 +2060,58 @@ def add_subtitles(path, tag=""):
             raise RuntimeError("مدت ویدیو خونده نشد")
         engine, speakers = "Whisper", {}
         try:
+            progress("تشخیص گفتار (Whisper)", 0.05)
             lines = whisper_lines(audio)
         except Exception as e:
             tb = traceback.extract_tb(e.__traceback__)
             where = " > ".join(f"{os.path.basename(x.filename)}:{x.lineno}" for x in tb[-3:])
             notify(f"{tag}⚠️ Whisper کار نکرد ({type(e).__name__}: {str(e)[:200]} | {where})؛ با جمینای ادامه می‌دم.")
             engine, lines = "Gemini", None
-        t_heard = time.time() - t_start
+        t_heard, t_tr = time.time() - t_start, 0
         if lines is None:
             lines = gemini_sub_lines(audio, base, duration)
         elif lines:
             speakers = translate_lines(audio, lines)
+        t_tr = time.time() - t_start - t_heard
         items = [x for x in lines if x.get("text")]
         if not items:
             notify(f"{tag}ℹ️ حرفی توی ویدیو پیدا نشد؛ بدون تغییر آپلود می‌شه.")
             return path
         voices = assign_voices(items, speakers) if DUB else {}
+        t0 = time.time()
         if DUB:
             dubwav = make_dub_track(items, voices, duration, base)
+        t_tts = time.time() - t0
         notify(f"{tag}📝 {engine}: {len(items)} جمله، تا {fmt_ts(int(items[-1]['end']))} از {fmt_ts(int(duration))}"
                + (f"\n🎙 گوینده‌ها: {len(voices)} (صداهای {'، '.join(str(v) for v in voices.values())})" if DUB else "")
-               + f"\n⏱ تشخیص گفتار {int(t_heard)} ثانیه، کل آماده‌سازی تا اینجا {int(time.time() - t_start)} ثانیه")
+               + f"\n⏱ تشخیص گفتار {int(t_heard)}، ترجمه {int(t_tr)}، صداسازی {int(t_tts)} ثانیه")
         vf = []
         if SUB_ON:
             with open(srt, "w", encoding="utf-8") as fh:
                 fh.write(make_srt(items, duration))
-            vf = ["-vf", f"subtitles={srt}:force_style='Fontsize=18,Outline=2,MarginV=24'",
-                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+            vf = ["-vf", f"scale=-2:'min(720,ih)',subtitles={srt}:force_style='Fontsize=18,Outline=2,MarginV=24'",
+                  "-c:v", "libx264", "-preset", "superfast", "-crf", "23", "-threads", "2", "-pix_fmt", "yuv420p"]
         cmd = [FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path]
         if DUB:
-            # صدای اصلی فقط موقع حرف زدن دوبله کم می‌شه
-            mix = ("[1:a]aresample=48000,asplit=2[key][voice];[0:a]aresample=48000,volume=0.6[orig];"
-                   "[orig][key]sidechaincompress=threshold=0.015:ratio=20:attack=15:release=350[bg];"
+            envwav = base + "_env.wav"
+            make_envelope(items, duration, envwav)
+            mix = ("[0:a]aresample=48000,aformat=channel_layouts=stereo[orig];[2:a]aformat=channel_layouts=stereo[env];"
+                   "[orig][env]amultiply[bg];[1:a]aresample=48000,aformat=channel_layouts=stereo[voice];"
                    "[bg][voice]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
-            cmd += ["-i", dubwav, "-filter_complex", mix, "-map", "0:v:0", "-map", "[a]"]
+            cmd += ["-i", dubwav, "-i", envwav, "-filter_complex", mix, "-map", "0:v:0", "-map", "[a]"]
             cmd += vf or ["-c:v", "copy"]
             cmd += ["-c:a", "aac", "-b:a", "160k"]
         else:
             cmd += vf + ["-c:a", "copy"]
+        progress("رندر ویدیو", 0.75)
+        t0 = time.time()
         r = subprocess.run(cmd + ["-movflags", "+faststart", out], capture_output=True, timeout=5400)
         if r.returncode != 0:
             raise RuntimeError("ساخت ویدیوی نهایی با ffmpeg شکست خورد")
+        notify(f"{tag}⏱ رندر {int(time.time() - t0)} ثانیه، کل آماده‌سازی {int(time.time() - t_start)} ثانیه")
         return out
     finally:
-        for p in (audio, srt, dubwav):
+        for p in (audio, srt, dubwav, base + "_env.wav"):
             if p and os.path.exists(p):
                 os.remove(p)
 
@@ -2075,6 +2160,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
             up, size = path, meta["size"]
             if SUB_ON or DUB:
                 S.set(idx, "زیرنویس / دوبله", 0.05)
+                PROG["fn"] = lambda label, frac: S.set(idx, label, frac)
                 up = add_subtitles(path, tag)
                 size = os.path.getsize(up) if up != path else size
             try:
@@ -2168,6 +2254,10 @@ VOICES = (
     ("پرانرژی جیغ‌جیغو", FARID, "+22%", _pitch(1.6) + ",vibrato=f=7:d=0.08,treble=g=5,acompressor"),
     ("دوست تنبل و بامزه", FARID, "-14%", _pitch(0.86) + ",vibrato=f=4:d=0.12,bass=g=4"),
 )
+
+
+# در دوبله تغییر زیروبمی ملایم‌تره تا صدا رباتی نشه (نمونه‌های /voice دست نمی‌خورن)
+DUB_SOFT = {4: 1.14, 5: 1.18, 19: 0.93, 3: 1.08, 9: 0.86, 8: 1.3, 18: 1.3}
 
 
 def voice_demo():
