@@ -56,6 +56,10 @@ DESC_AI = (os.environ.get("DESC_AI") or "1").strip() != "0"  # /tozih off: جم�
 NEWLIST = (os.environ.get("NEWLIST") or "0").strip() == "1"  # /newlist on: لیست پخش پر → لیست بعدی با شماره
 _OPTS = (os.environ.get("ONVAN") or "0").strip().split("+")  # مثلاً «2+sub»: حالت عنوان و گزینه‌ی زیرنویس
 SUB_ON = "sub" in _OPTS[1:]  # /sub on
+# /wm on : لوگو و اسم؛ لوگوی داخل کد مال «کانال تک» (کلید main) است و روی کانال دیگه نمی‌شینه
+LOGO_CHANNEL, LOGO_NAME = "main", "کانال تک"
+WM_ON = "wm" in _OPTS[1:] and (os.environ.get("CHANNEL") or "main").strip().lower() == LOGO_CHANNEL
+PROMO_ON = "promo" in _OPTS[1:]  # /promo on : پیام حمایت
 DUB = "multi" if "dub" in _OPTS[1:] else "one" if "dub1" in _OPTS[1:] else ""  # /dub on | /dub one
 ONVAN_PRO = _OPTS[0] == "1"  # /onvan pro on: پرامپت «عنوان پرو»
 ONVAN_MAX = _OPTS[0] == "2"  # /onvan max on: «پرو مکس»، عنوان و برچسب با فرمول ثابت
@@ -1890,7 +1894,7 @@ def assign_voices(lines, speakers):
     return out
 
 
-def tts_all(jobs, parallel=4):
+def tts_all(jobs, parallel=6):
     """jobs: [(متن، صدا، سرعت، فایل، زیروبمی)]؛ خروجی: اسم فایل‌هایی که ساخته شدن."""
     import asyncio
     import edge_tts
@@ -2045,8 +2049,97 @@ def gemini_sub_lines(audio, base, duration):
     return items
 
 
+LOGO_PNG = "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAMAAAAKE/YAAAABgFBMVEVg4eejnpxfY2LSrZkjV2IumqWg3t475dby5NNiJRdA4tLi4abZlWFgTTQYLCNA4tJan58+3s6kl2yjVTczzdwYb4w887tC49IgMUkvtcw+vr5T+auhbGI+3s4wTDBVqqoA/3/Ea1ZOtslxeYVuk2GrznWz15TGusQA/wC4ucL///8Af384xbhUx7aPOx+FfIp1PUGGPULPdDnS2X0AAP9/f39khTl//3+Kgz/lhjwAAAD1uI0xJiwSCBBB49MqFhkZEhopGyNRNjPvqoQVGCdIKilB3s7p6uw83c5wRTfspXwZJDPTh2svN0hpOS4qCQhSRko64tHll3aQRjdPJRlqSEOPV0n6w5b39vWuZ1GoVUpHGRHK2eXVlnKUSEQyNDYPNlHW5etU//6WZU+QVjcA//81Q1KxdVNJ8uvLe2VwVU2kTUYKRmexeGb4x6YQKUY2IhtA49N///9E8N6whW7Jd1nmnIM72ctrKifhi26KOjfPyM1KPEONeG7S1dYOVnAd+6zHAAAAgHRSTlP7////////Gv//pP////9f/1b///n/BSX//wQD/5b/AwL/////////Af8BAv//////////AQL/Av//AP////3//////////f/8///////////+/////////////////////wP//wH//////////////88C/////xH//////////7WQxfAAAC4rSURBVHjazZ2JQ9rY2vAhgIKCUvdau8y009nnbt8qCYFAUAQSlEWRQVQQKi1u1bYzLv3X32c5CUGx2k7vfd/TRYpWf3ny7OfkHNfiVxx7z3bnh4efnjztvfX06dOZ4fndk72v+XNcX4v30fz8zz3U3fc0hod7X7E7s/vz/yDon3fnWZCzs+MPRh6PjIwcR6PLMKLR1AiOB+MW/e78yf8A6L2njDE7+2DkOBWNRl+9jV4bb19Fo6vRY0Cfpf8y/2jvvxP6h6fz+GF4fOQYpIq0y6upFMo4JUaUXqPM6fPHIwy+u7v33wR9sos/fnZ8hHiWoykAjt4yUqnVaIrQLfDdpz/8x6H3UFa7s6i9AJxatnFXBwwbfTXK4IJ77z8KvYdCnh0/BhGDBqScuIDmcrmGxICXrt5n+MsYfGT20Rdjfwn03jwSj9Bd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"
+
+PROMO_TEXTS = ("بچه‌ها! اگه خوشتون اومد، لایک کنید و برامون کامنت بذارید",
+               "دوست داشتید؟ کانال رو دنبال کنید تا ویدیوی بعدی رو ببینید",
+               "به نظرتون قسمت بعد چی بسازیم؟ توی کامنت بگید")
+
+
+def video_height(path):
+    r = subprocess.run([FF["ffmpeg"], "-hide_banner", "-i", path], capture_output=True, text=True, timeout=120)
+    m = re.search(r"Video:.*?\b(\d{2,5})x(\d{2,5})\b", r.stderr or "")
+    return int(m.group(2)) if m else 720
+
+
+def make_overlay_ass(duration, out_path, logo_px_ratio=0.13):
+    """اسم کانال (زیر لوگو) و پیام‌های حمایت؛ فارسی رو libass درست می‌چینه."""
+    def t(x):
+        return f"{int(x // 3600)}:{int(x // 60) % 60:02d}:{x % 60:05.2f}"
+
+    head = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 1280\nPlayResY: 720\n\n[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Name,DejaVu Sans,26,&H30FFFFFF,&H60000000,&H60000000,1,1,2,0,9,20,20,120,1\n"
+            "Style: Promo,DejaVu Sans,36,&H00FFFFFF,&H30702000,&H30702000,1,3,8,0,8,200,200,40,1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Text\n")
+    rows = []
+    if WM_ON:
+        rows.append(f"Dialogue: 0,{t(0)},{t(duration)},Name,\u200f{BRAND or LOGO_NAME}")
+    if PROMO_ON:
+        start, n = min(30.0, max(duration / 2 - 3, 0)), 0
+        while start < duration - 2:
+            rows.append(f"Dialogue: 1,{t(start)},{t(min(start + 6, duration))},Promo,\u200f{PROMO_TEXTS[n % len(PROMO_TEXTS)]}")
+            start, n = start + 180, n + 1
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write(head + "\n".join(rows) + "\n")
+
+
+def render_args(path, base, duration, srt=None):
+    """همه‌ی چیزهای تصویری (کوچک‌سازی، زیرنویس، پیام، لوگو) در یک رندر."""
+    h = min(video_height(path), 720)
+    chain = ["scale=-2:'min(720,ih)'"]
+    if srt:
+        chain.append(f"subtitles={srt}:force_style='Fontsize=18,Outline=2,MarginV=24'")
+    if WM_ON or PROMO_ON:
+        make_overlay_ass(duration, base + "_o.ass")
+        chain.append(f"subtitles={base}_o.ass")
+    graph = "[0:v]" + ",".join(chain) + "[v0]"
+    if WM_ON:
+        logo = base + "_logo.png"
+        with open(logo, "wb") as fh:
+            fh.write(base64.b64decode(LOGO_PNG))
+        px, margin = max(int(h * 0.13) // 2 * 2, 32), max(h // 36, 6)
+        graph += f";movie={logo},scale={px}:{px},format=rgba,colorchannelmixer=aa=0.85[lg];[v0][lg]overlay=W-w-{margin}:{margin}:format=auto,format=yuv420p[vout]"
+    else:
+        graph += ";[v0]format=yuv420p[vout]"
+    codec = ["-c:v", "libx264", "-preset", "superfast", "-crf", "23", "-threads", "2"]
+    return graph, codec
+
+
+def cleanup_overlay(base):
+    for p in (base + "_o.ass", base + "_logo.png"):
+        if os.path.exists(p):
+            os.remove(p)
+
+
+def overlay_only(path, tag=""):
+    """بدون زیرنویس و دوبله: فقط لوگو/پیام (کلید جمینای و Whisper لازم نیست)."""
+    if not ensure_ffmpeg():
+        raise RuntimeError("ffmpeg نصب نشد")
+    ensure_fa_font()
+    base = os.path.splitext(os.path.basename(path))[0]
+    out, duration = base + "_loc.mp4", probe_duration(path)
+    if not duration:
+        raise RuntimeError("مدت ویدیو خونده نشد")
+    try:
+        progress("رندر لوگو و پیام", 0.5)
+        graph, codec = render_args(path, base, duration)
+        t0 = time.time()
+        r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-filter_complex", graph,
+                            "-map", "[vout]", "-map", "0:a?", *codec, "-c:a", "copy", "-movflags", "+faststart", out],
+                           capture_output=True, timeout=5400)
+        if r.returncode != 0:
+            raise RuntimeError("چسبوندن لوگو/پیام با ffmpeg شکست خورد")
+        notify(f"{tag}⏱ رندر {int(time.time() - t0)} ثانیه")
+        return out
+    finally:
+        cleanup_overlay(base)
+
+
 def add_subtitles(path, tag=""):
     """زیرنویس و/یا دوبله. خروجی: فایل تازه، یا خود path اگه حرفی نبود. خطا یعنی این ویدیو آپلود نشه."""
+    if not (SUB_ON or DUB):
+        return overlay_only(path, tag)
     if not GEMINI_KEY:
         raise RuntimeError("برای زیرنویس و دوبله کلید Gemini لازمه")
     if not ensure_ffmpeg():
@@ -2060,8 +2153,8 @@ def add_subtitles(path, tag=""):
         r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio],
                            capture_output=True, timeout=900)
         if r.returncode != 0:
-            notify(f"{tag}ℹ️ ویدیو صدا نداره؛ بدون تغییر آپلود می‌شه.")
-            return path
+            notify(f"{tag}ℹ️ ویدیو صدا نداره؛ بدون زیرنویس و دوبله.")
+            return overlay_only(path, tag) if (WM_ON or PROMO_ON) else path
         duration = probe_duration(audio) or probe_duration(path)
         if not duration:
             raise RuntimeError("مدت ویدیو خونده نشد")
@@ -2082,8 +2175,8 @@ def add_subtitles(path, tag=""):
         t_tr = time.time() - t_start - t_heard
         items = [x for x in lines if x.get("text")]
         if not items:
-            notify(f"{tag}ℹ️ حرفی توی ویدیو پیدا نشد؛ بدون تغییر آپلود می‌شه.")
-            return path
+            notify(f"{tag}ℹ️ حرفی توی ویدیو پیدا نشد؛ بدون زیرنویس و دوبله.")
+            return overlay_only(path, tag) if (WM_ON or PROMO_ON) else path
         voices = assign_voices(items, speakers) if DUB else {}
         t0 = time.time()
         if DUB:
@@ -2092,12 +2185,14 @@ def add_subtitles(path, tag=""):
         notify(f"{tag}📝 {engine}: {len(items)} جمله، تا {fmt_ts(int(items[-1]['end']))} از {fmt_ts(int(duration))}"
                + (f"\n🎙 گوینده‌ها: {len(voices)} (صداهای {'، '.join(str(v) for v in voices.values())})" if DUB else "")
                + f"\n⏱ تشخیص گفتار {int(t_heard)}، ترجمه {int(t_tr)}، صداسازی {int(t_tts)} ثانیه")
-        vf = []
+        graph, codec = "", []
         if SUB_ON:
             with open(srt, "w", encoding="utf-8") as fh:
                 fh.write(make_srt(items, duration))
-            vf = ["-vf", f"scale=-2:'min(720,ih)',subtitles={srt}:force_style='Fontsize=18,Outline=2,MarginV=24'",
-                  "-c:v", "libx264", "-preset", "superfast", "-crf", "23", "-threads", "2", "-pix_fmt", "yuv420p"]
+        if SUB_ON or WM_ON or PROMO_ON:
+            ensure_fa_font()
+            graph, codec = render_args(path, base, duration, srt if SUB_ON else None)
+        vmap = ["-map", "[vout]"] if graph else ["-map", "0:v:0"]
         cmd = [FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path]
         if DUB:
             envwav = base + "_env.wav"
@@ -2105,11 +2200,11 @@ def add_subtitles(path, tag=""):
             mix = ("[0:a]aresample=48000,aformat=channel_layouts=stereo[orig];[2:a]aformat=channel_layouts=stereo[env];"
                    "[orig][env]amultiply[bg];[1:a]aresample=48000,aformat=channel_layouts=stereo[voice];"
                    "[bg][voice]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
-            cmd += ["-i", dubwav, "-i", envwav, "-filter_complex", mix, "-map", "0:v:0", "-map", "[a]"]
-            cmd += vf or ["-c:v", "copy"]
+            cmd += ["-i", dubwav, "-i", envwav, "-filter_complex", (graph + ";" if graph else "") + mix, *vmap, "-map", "[a]"]
+            cmd += codec or ["-c:v", "copy"]
             cmd += ["-c:a", "aac", "-b:a", "160k"]
         else:
-            cmd += vf + ["-c:a", "copy"]
+            cmd += ["-filter_complex", graph, *vmap, "-map", "0:a?", *codec, "-c:a", "copy"]
         progress("رندر ویدیو", 0.75)
         t0 = time.time()
         r = subprocess.run(cmd + ["-movflags", "+faststart", out], capture_output=True, timeout=5400)
@@ -2118,6 +2213,7 @@ def add_subtitles(path, tag=""):
         notify(f"{tag}⏱ رندر {int(time.time() - t0)} ثانیه، کل آماده‌سازی {int(time.time() - t_start)} ثانیه")
         return out
     finally:
+        cleanup_overlay(base)
         for p in (audio, srt, dubwav, base + "_env.wav"):
             if p and os.path.exists(p):
                 os.remove(p)
@@ -2165,7 +2261,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 notify(f"{tag}⚠️ ffmpeg نصب نشد؛ ویدیو بدون برش آپلود می‌شه.\nدلیل: {FF['reason'] or 'نامشخص'}")
         if not chapters:
             up, size = path, meta["size"]
-            if SUB_ON or DUB:
+            if SUB_ON or DUB or WM_ON or PROMO_ON:
                 S.set(idx, "زیرنویس / دوبله", 0.05)
                 PROG["fn"] = lambda label, frac: S.set(idx, label, frac)
                 up = add_subtitles(path, tag)
@@ -2201,7 +2297,7 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
                 fp["title"], fp["description"] = "", ""  # عنوان و توضیحات هر بخش از اسم فصل ساخته می‌شه
                 note = (base_note + f"\nOriginal video caption (series name and hashtags): {caption[:300]}"
                         + f"\nThis video is part {k} of {n_parts} of a longer video. Its own chapter title is: {c['title']}").strip()
-                up = add_subtitles(part_path, tag) if (SUB_ON or DUB) else part_path
+                up = add_subtitles(part_path, tag) if (SUB_ON or DUB or WM_ON or PROMO_ON) else part_path
                 try:
                     ok = upload_video(ctx, up, fp, c["title"], part_cover, note, os.path.getsize(up), part=(k, n_parts))
                 finally:
