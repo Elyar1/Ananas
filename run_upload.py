@@ -1802,6 +1802,33 @@ Return ONLY a JSON object {"speakers":[{"id":"S1","gender":"male","type":"man","
 - Never use romantic words (دوست دختر، دوست پسر، ازدواج، عروسی، کراش، عشق، عاشق)."""
 
 
+def tinyasr_dir():
+    """پوشه‌ی TinyASR (برنامه‌ی tinyasr_cli و مدل‌های m/)؛ اگه روی این سرور نباشه خالی برمی‌گرده."""
+    for d in (os.environ.get("TINYASR_DIR"), os.path.expanduser("~/tinyasr"), "/root/tinyasr"):
+        if d and all(os.path.exists(os.path.join(d, x)) for x in ("tinyasr_cli", "m/en-ru-uk.tzf", "m/silero_vad.onnx")):
+            return d
+    return ""
+
+
+def tinyasr_lines(audio, folder):
+    """تشخیص گفتار انگلیسی با TinyASR؛ ورودی خام float32 و 16kHz، خروجی هر خط یک آرایه‌ی JSON."""
+    pcm = subprocess.run([FF["ffmpeg"], "-loglevel", "error", "-i", audio, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+                         capture_output=True, timeout=900)
+    if pcm.returncode != 0:
+        raise RuntimeError("خوندن صدا با ffmpeg شکست خورد")
+    r = subprocess.run([os.path.join(folder, "tinyasr_cli"), os.path.join(folder, "m/en-ru-uk.tzf"),
+                        os.path.join(folder, "m/silero_vad.onnx"), "en"], input=pcm.stdout, capture_output=True, timeout=900)
+    if r.returncode != 0:
+        raise RuntimeError("tinyasr: " + r.stderr.decode(errors="replace")[-200:])
+    words = []
+    for line in r.stdout.decode("utf-8", errors="replace").splitlines():
+        for w in json.loads(line):
+            words.append((float(w["start"]), float(w["end"]), " " + str(w["text"]).strip()))
+    if not words:
+        raise RuntimeError("tinyasr متنی نداد")
+    return group_words(words)
+
+
 def gemini_audio_json(system, audio, extra, dead):
     with open(audio, "rb") as fh:
         data = base64.b64encode(fh.read()).decode()
@@ -2160,8 +2187,16 @@ def add_subtitles(path, tag=""):
             raise RuntimeError("مدت ویدیو خونده نشد")
         engine, speakers = "Whisper", {}
         try:
-            progress("تشخیص گفتار (Whisper)", 0.05)
-            lines = whisper_lines(audio)
+            lines, folder = None, tinyasr_dir()
+            if folder:
+                try:
+                    progress("تشخیص گفتار (TinyASR)", 0.05)
+                    lines, engine = tinyasr_lines(audio, folder), "TinyASR"
+                except Exception as e:
+                    notify(f"{tag}⚠️ TinyASR کار نکرد ({str(e)[:200]})؛ با Whisper ادامه می‌دم.")
+            if lines is None:
+                progress("تشخیص گفتار (Whisper)", 0.05)
+                lines = whisper_lines(audio)
         except Exception as e:
             tb = traceback.extract_tb(e.__traceback__)
             where = " > ".join(f"{os.path.basename(x.filename)}:{x.lineno}" for x in tb[-3:])
@@ -2402,7 +2437,66 @@ def voice_demo():
     notify(f"✅ {sent} از {len(VOICES)} نمونه فرستاده شد. شماره‌ی هرکدوم که خوشت اومد رو بگو." + (f"\n⚠️ آخرین خطا: {last}" if last else ""))
 
 
+# ---------------- نصب TinyASR از فایلی که مالک به ربات داده (tinyasr.tgz) ----------------
+def fetch_owner_file(mid, dest):
+    import asyncio
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+
+    async def run():
+        client = TelegramClient(StringSession(os.environ.get("TG_SESSION", "").strip()),
+                                int(os.environ["TG_API_ID"]), os.environ["TG_API_HASH"])
+        await client.start(bot_token=os.environ["TG_BOT_TOKEN"])
+        try:
+            msg = await client.get_messages(None, ids=mid)
+            if not msg or not msg.document or str(msg.sender_id) != str(OWNER):
+                raise RuntimeError("پیام فایل پیدا نشد")
+            await client.download_media(msg, file=dest)
+        finally:
+            await client.disconnect()
+
+    asyncio.run(run())
+
+
+def unpack_tinyasr(tgz, folder):
+    """فقط همین سه فایل برداشته می‌شن؛ بقیه‌ی محتوا نادیده گرفته می‌شه."""
+    import tarfile, shutil
+    wanted = ("tinyasr_cli", "m/en-ru-uk.tzf", "m/silero_vad.onnx")
+    os.makedirs(os.path.join(folder, "m"), exist_ok=True)
+    with tarfile.open(tgz) as t:
+        found = {m.name[2:] if m.name.startswith("./") else m.name: m for m in t.getmembers() if m.isfile()}
+        missing = [w for w in wanted if w not in found]
+        if missing:
+            raise RuntimeError("توی فایل نیست: " + ", ".join(missing))
+        for w in wanted:
+            tmp = os.path.join(folder, w) + ".new"
+            with t.extractfile(found[w]) as src, open(tmp, "wb") as out:
+                shutil.copyfileobj(src, out)
+            os.replace(tmp, os.path.join(folder, w))
+    os.chmod(os.path.join(folder, "tinyasr_cli"), 0o755)
+
+
+def install_tinyasr():
+    tgz, folder = "tinyasr.tgz", os.path.expanduser("~/tinyasr")
+    try:
+        notify("📦 دارم TinyASR رو دانلود و نصب می‌کنم...")
+        fetch_owner_file(ITEMS[0][0], tgz)
+        unpack_tinyasr(tgz, folder)
+        r = subprocess.run([os.path.join(folder, "tinyasr_cli"), os.path.join(folder, "m/en-ru-uk.tzf"),
+                            os.path.join(folder, "m/silero_vad.onnx"), "en"], input=bytes(640000), capture_output=True, timeout=120)
+        if r.returncode != 0:
+            raise RuntimeError(f"تست شکست خورد ({r.returncode}): " + r.stderr.decode(errors="replace")[-300:])
+        notify("✅ TinyASR نصب شد و تستش گذشت. از دوبله‌ی بعدی استفاده می‌شه.")
+    except Exception as e:
+        notify(f"❌ نصب TinyASR نشد: {type(e).__name__}: {str(e)[:300]}")
+    finally:
+        if os.path.exists(tgz):
+            os.remove(tgz)
+
+
 def main():
+    if "asr" in _OPTS[1:]:
+        return install_tinyasr()
     if "voice" in _OPTS[1:]:
         return voice_demo()
     start_fetch(*ITEMS[0])  # دانلود اولی هم‌زمان با لاگین و خوندن لیست‌ها
