@@ -2706,7 +2706,132 @@ VOICES = (
 DUB_SOFT = {}  # خالی: دوبله از همون فیلترهای قوی /voice استفاده می‌کنه تا صداها از هم جدا باشن
 
 
+# ---------------- /voice local: نمونه‌ی Piper و tiny-ava (هر دو روی خود سرور) با زمان ساخت ----------------
+PIPER_VOICES = ("amir", "gyro", "ganji", "reza_ibrahim")  # همه fa_IR-*-medium
+
+# کد g2p و سنتز از README پروژه‌ی mallahyari/tiny-ava (Apache-2.0؛ وزن‌ها CC BY 4.0)
+TINYAVA_SCRIPT = r"""
+import json, sys, time, wave
+import numpy as np
+import onnxruntime as ort
+root, out_prefix, text = sys.argv[1], sys.argv[2], sys.argv[3]
+t0 = time.time()
+enc = ort.InferenceSession(root + "/demo/assets/g2p/g2p_encoder.onnx")
+dec = ort.InferenceSession(root + "/demo/assets/g2p/g2p_decoder.onnx")
+tts = ort.InferenceSession(root + "/models/parisa/tiny-ava-parisa.onnx")
+meta = json.load(open(root + "/models/parisa/tiny-ava-parisa.json", encoding="utf-8"))
+sym2id = {s: i for i, s in enumerate(meta["symbols"])}
+phones = set(meta["symbols"][17:])
+vowels = {"a", "e", "o", "i", "u", "ɑ"}
+ipa = {"a": "a", "A": "ɑ", "e": "e", "o": "o", "i": "i", "u": "u", "p": "p", "b": "b", "t": "t", "d": "d", "k": "k",
+       "g": "ɡ", "q": "q", "?": "ʔ", "f": "f", "v": "v", "s": "s", "z": "z", "S": "ʃ", "Z": "ʒ", "x": "x", "h": "h",
+       "C": "tʃ", "j": "dʒ", "m": "m", "n": "n", "l": "l", "r": "r", "y": "j"}
+
+def g2p(t):
+    ids = np.array([[b + 3 for b in t.encode("utf-8")] + [1]], dtype=np.int64)
+    attn = np.ones_like(ids)
+    (eh,) = enc.run(None, {"input_ids": ids, "attention_mask": attn})
+    out = [0]
+    for _ in range(256):
+        (lg,) = dec.run(None, {"decoder_input_ids": np.array([out], dtype=np.int64),
+                               "encoder_hidden_states": eh, "encoder_attention_mask": attn})
+        n = int(lg[0, -1].argmax())
+        if n == 1:
+            break
+        out.append(n)
+    return bytes(i - 3 for i in out[1:] if 3 <= i <= 258).decode("utf-8", errors="ignore").strip()
+
+syms, stress = ["<bos>"], [0]
+for rw in g2p(text).split():
+    if syms[-1] in phones:
+        syms.append("<sp>"); stress.append(0)
+    stem, ez = (rw[:-3], "ye") if rw.endswith("-ye") else (rw[:-2], "e") if rw.endswith("-e") else (rw, "")
+    stem = stem.replace("-", "")
+    if len(stem) >= 2 and stem[0] == "?" and stem[1] in "aAeoiu":
+        stem = stem[1:]
+    ph = [[ipa[c], 0] for c in stem if c in ipa]
+    for i in range(len(ph) - 1, -1, -1):
+        if ph[i][0] in vowels:
+            ph[i][1] = 1
+            break
+    ph += [[ipa[c], 2 if ipa[c] in vowels else 0] for c in ez if c in ipa]
+    for a, b in ph:
+        syms.append(a); stress.append(b)
+syms += [".", "<eos>"]; stress += [0, 0]
+for n, pitch in enumerate((0.0, 3.0)):
+    audio, _ = tts.run(None, {"tokens": np.array([[sym2id[x] for x in syms]], dtype=np.int64),
+        "stress": np.array([stress], dtype=np.int64), "voice": np.array([0], dtype=np.int64),
+        "speed": np.array([1.0], dtype=np.float32), "pitch_shift": np.array([pitch], dtype=np.float32),
+        "pitch_range": np.array([1.05 if n == 0 else 1.3], dtype=np.float32)})
+    pcm = (np.clip(audio[0], -0.99, 0.99) * 32767).astype(np.int16)
+    with wave.open(out_prefix + str(n) + ".wav", "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(pcm.tobytes())
+    print(time.time() - t0); t0 = time.time()
+"""
+
+
+def send_sample(path, title):
+    out = "sample_send.mp3"
+    r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-b:a", "96k", out], capture_output=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError("تبدیل صدا شکست خورد")
+    try:
+        with open(out, "rb") as fh:
+            requests.post(API + "/sendAudio", data={"chat_id": OWNER, "title": title, "caption": title},
+                          files={"audio": (out, fh, "audio/mpeg")}, timeout=60)
+    finally:
+        os.remove(out)
+
+
+def local_voice_demo():
+    notify("🎙 نمونه‌ی صداهای روی سرور (Piper و tiny-ava)؛ بار اول دانلود داره...")
+    if not ensure_ffmpeg():
+        return notify("❌ ffmpeg نصب نشد")
+    voices_dir, ava = os.path.expanduser("~/piper-voices"), os.path.expanduser("~/tiny-ava")
+    os.makedirs(voices_dir, exist_ok=True)
+    errors = []
+    try:
+        pip_install("piper-tts")
+        for name in PIPER_VOICES:
+            model, wav = f"fa_IR-{name}-medium", f"piper_{name}.wav"
+            try:
+                if not os.path.exists(os.path.join(voices_dir, model + ".onnx")):
+                    subprocess.run([sys.executable, "-m", "piper.download_voices", model, "--data-dir", voices_dir],
+                                   capture_output=True, timeout=600, check=True)
+                t0 = time.time()
+                r = subprocess.run([sys.executable, "-m", "piper", "-m", model, "--data-dir", voices_dir, "-f", wav,
+                                    "--", VOICE_TEXT], capture_output=True, text=True, timeout=300)
+                if r.returncode != 0:
+                    raise RuntimeError((r.stderr or "")[-150:])
+                send_sample(wav, f"Piper {name}: ساخت {time.time() - t0:.1f}ث برای {probe_duration(wav):.1f}ث صدا")
+            except Exception as e:
+                errors.append(f"{name}: {str(e)[:150]}")
+            finally:
+                if os.path.exists(wav):
+                    os.remove(wav)
+    except Exception as e:
+        errors.append(f"Piper: {str(e)[:200]}")
+    try:
+        pip_install("onnxruntime")
+        if not os.path.exists(ava + "/models/parisa/tiny-ava-parisa.onnx"):
+            subprocess.run(["git", "clone", "--depth", "1", "https://github.com/mallahyari/tiny-ava.git", ava],
+                           capture_output=True, timeout=600, check=True)
+        r = subprocess.run([sys.executable, "-c", TINYAVA_SCRIPT, ava, "ava_", VOICE_TEXT], capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or "")[-250:])
+        for n, secs in enumerate(r.stdout.split()):
+            wav = f"ava_{n}.wav"
+            send_sample(wav, f"tiny-ava {'معمولی' if n == 0 else 'زیرتر'}: ساخت {float(secs):.1f}ث برای {probe_duration(wav):.1f}ث صدا")
+            os.remove(wav)
+    except Exception as e:
+        errors.append(f"tiny-ava: {str(e)[:250]}")
+    notify("✅ تموم شد. اسم هرکدوم که خوب بود رو بگو.\nPowered by tiny-ava (Mehdi Allahyari)"
+           + ("\n⚠️ " + "\n⚠️ ".join(errors) if errors else ""))
+
+
 def voice_demo():
+    if "local" in _OPTS[1:]:
+        return local_voice_demo()
     notify("🎙 در حال ساخت نمونه‌ی صداها...")
     if not ensure_ffmpeg():
         return notify("❌ ffmpeg نصب نشد؛ " + (FF["reason"] or ""))
