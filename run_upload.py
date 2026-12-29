@@ -1,4 +1,4 @@
-import os, re, sys, json, time, base64, wave, importlib, traceback, atexit, difflib, random, shutil, subprocess, threading, datetime as dt
+import math, os, re, sys, json, time, base64, wave, importlib, traceback, atexit, difflib, random, shutil, subprocess, threading, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -2005,17 +2005,66 @@ def merge_for_dub(lines, max_gap=0.6, max_dur=9.0, max_chars=180):
             g["last"] = x
         else:
             out.append({"start": x["start"], "end": x["end"], "text": x["text"], "last": x,
-                        "speaker": x.get("speaker", "S1"), "mood": x.get("mood")})
+                        "speaker": x.get("speaker", "S1"), "mood": x.get("mood"),
+                        "hz": x.get("hz", 0), "gain": x.get("gain", 1.0)})
     return out
 
 
 DUB_TIMES = {}  # ثانیه‌ی دریافت صدا و پردازشش، برای پیام ربات
 
 
+TONE_ON = "tone" in _OPTS[1:]  # /tone on: زیروبمی و بلندی صدای اصلی روی دوبله
+TONE_BASE = {}  # گوینده -> (زیروبمی، بلندی) معمولش؛ یک بار تعیین می‌شه
+
+
+def measure_tone(audio, lines):
+    """برای هر جمله‌ی اصلی، زیروبمی (Hz) و بلندی رو اندازه می‌گیره و توی خود جمله می‌ذاره."""
+    import numpy as np
+    r = subprocess.run([FF["ffmpeg"], "-loglevel", "error", "-i", audio, "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+                       capture_output=True, timeout=900)
+    if r.returncode != 0:
+        return
+    pcm = np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768.0
+    size, hop, lo, hi = 640, 320, 16000 // 500, 16000 // 70
+    for x in lines:
+        a = pcm[int(x["start"] * 16000):int(x["end"] * 16000)]
+        if len(a) < size:
+            continue
+        fr = np.stack([a[i:i + size] for i in range(0, len(a) - size + 1, hop)])
+        fr = fr - fr.mean(axis=1, keepdims=True)
+        ac = np.fft.irfft(np.abs(np.fft.rfft(fr, 2048)) ** 2)[:, :hi + 1]
+        lag = ac[:, lo:].argmax(axis=1) + lo
+        voiced = (ac[np.arange(len(fr)), lag] > 0.35 * ac[:, 0]) & (ac[:, 0] > 0.05)
+        x["rms"] = float(np.sqrt((a ** 2).mean()))
+        if voiced.sum() >= 3:
+            x["f0"] = float(np.median(16000 / lag[voiced]))
+
+
+def apply_tone(lines):
+    """تفاوت هر جمله با حالت معمول همون گوینده -> تغییر زیروبمی (Hz) و ضریب بلندی."""
+    from statistics import median
+    for x in lines:
+        sp = x.get("speaker", "S1")
+        if sp not in TONE_BASE:
+            same = [y for y in lines if y.get("speaker", "S1") == sp]
+            f = [y["f0"] for y in same if y.get("f0")]
+            v = [y["rms"] for y in same if y.get("rms")]
+            TONE_BASE[sp] = (median(f) if f else 0, median(v) if v else 0)
+        f0, vol = TONE_BASE[sp]
+        x["hz"], x["gain"] = 0, 1.0
+        if f0 and x.get("f0"):
+            semi = max(-6.0, min(6.0, 12 * math.log2(x["f0"] / f0)))  # پرش‌های اندازه‌گیری محدود می‌شه
+            x["hz"] = int(round(semi * 6 / 4)) * 4  # گام ۴ هرتز، حداکثر ±۳۶
+        if vol and x.get("rms"):
+            x["gain"] = max(0.65, min(1.4, (x["rms"] / vol) ** 0.6))
+
+
 def tts_job(x, voices):
     """(متن، صدا، سرعت، زیروبمی) برای یک تکه؛ کلید کش هم هست."""
     v = VOICES[voices[x["speaker"]] - 1]
     dr, dp = MOODS.get(x["mood"], (0, 0))
+    if TONE_ON:  # زیروبمی اندازه‌گیری‌شده از صدای اصلی جای حدسِ حس رو می‌گیره
+        dp = x.get("hz", 0)
     return (x["text"], v[1], f"{int(v[2].rstrip('%')) + dr:+d}%", f"{dp:+d}Hz")
 
 
@@ -2033,6 +2082,8 @@ class Prefetch:
         if not items:
             return
         voices, jobs, chains = assign_voices(items, speakers), [], {}
+        if TONE_ON:
+            apply_tone(items)
         for x in merge_for_dub(items):
             key = tts_job(x, voices)
             if key in self.files:
@@ -2160,6 +2211,9 @@ def make_dub_track(lines, voices, duration, base, prefetch=None):
             failed += 1
             continue
         start = max(x["start"], cursor)  # دو جمله روی هم نمی‌افتن
+        if x.get("gain", 1.0) != 1.0:
+            import numpy as np
+            pcm = np.clip(np.frombuffer(pcm, np.int16) * x["gain"], -32768, 32767).astype(np.int16).tobytes()
         a = int(start * rate) * 2
         pcm = pcm[:max(len(buf) - a, 0)]
         buf[a:a + len(pcm)] = pcm
@@ -2338,6 +2392,12 @@ def add_subtitles(path, tag=""):
                 except ImportError:
                     pip_install("edge-tts")
                 prefetch = Prefetch(base)
+                TONE_BASE.clear()
+                if TONE_ON:
+                    try:
+                        measure_tone(audio, lines)
+                    except Exception as e:
+                        notify(f"{tag}⚠️ لحن‌سنجی کار نکرد ({type(e).__name__})؛ بدون اون ادامه می‌دم.")
             speakers = translate_lines(audio, lines, prefetch.add if prefetch else None)
         t_tr = time.time() - t_start - t_heard
         items = [x for x in lines if x.get("text")]
@@ -2345,6 +2405,8 @@ def add_subtitles(path, tag=""):
             notify(f"{tag}ℹ️ حرفی توی ویدیو پیدا نشد؛ بدون زیرنویس و دوبله.")
             return overlay_only(path, tag) if (WM_ON or PROMO_ON) else path
         voices = assign_voices(items, speakers) if DUB else {}
+        if DUB and TONE_ON:
+            apply_tone(items)
         t0 = time.time()
         if DUB:
             dubwav = make_dub_track(items, voices, duration, base, prefetch)
