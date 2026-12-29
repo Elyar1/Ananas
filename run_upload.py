@@ -673,10 +673,9 @@ def image_parts(path):
 TEXT_FALLBACK = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash")  # سهمیه‌ی هر مدل جداست
 
 
-def gemini_post(model, body, timeout=90):
+def gemini_post(model, body, timeout=90, waits=(5, 15, 30)):
     """یک درخواست؛ خطای موقتی سرور گوگل یا شبکه چند بار دوباره تلاش می‌شه."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    waits = (5, 15, 30)
     r = None
     for attempt in range(len(waits) + 1):
         try:
@@ -1879,6 +1878,9 @@ class TinyAsrStream:
                 p.kill()
 
 
+TR_LOG = []  # زمان و خطای هر درخواست ترجمه، برای پیام ربات
+
+
 def gemini_audio_json(system, audio, extra, dead):
     with open(audio, "rb") as fh:
         data = base64.b64encode(fh.read()).decode()
@@ -1888,18 +1890,23 @@ def gemini_audio_json(system, audio, extra, dead):
     for m in ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
         if m in dead:
             continue
-        r = gemini_post(m, body, timeout=300)
+        name, t0 = m.replace("gemini-", ""), time.time()
+        r = gemini_post(m, body, timeout=120, waits=(3,))
         if r is not None and r.status_code == 429:
             time.sleep(20)  # شاید فقط سقف دقیقه‌ای باشه
-            r = gemini_post(m, body, timeout=300)
+            r = gemini_post(m, body, timeout=120, waits=(3,))
             if r is not None and r.status_code == 429:
                 dead.add(m)
+                TR_LOG.append(f"{name}: سهمیه پر")
                 continue
         try:
             r.raise_for_status()
-            return parse_json_loose("".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"]))
+            out = parse_json_loose("".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"]))
+            TR_LOG.append(f"{name}: {int(time.time() - t0)}ث")
+            return out
         except Exception as e:
-            print("audio model failed", type(e).__name__)
+            why = "بی‌جواب" if r is None else f"HTTP {r.status_code}" if r.status_code != 200 else type(e).__name__
+            TR_LOG.append(f"{name}: {why} بعد از {int(time.time() - t0)}ث")
     if len(dead) == 3:
         raise QuotaError("سهمیه‌ی ترجمه پر شده؛ حدود ۱۱:۳۰ صبح تهران دوباره بفرست")
     raise RuntimeError("جمینای ترجمه رو نساخت؛ دوباره بفرست")
@@ -1912,7 +1919,7 @@ def translate_lines(audio, lines, on_batch=None, done=None):
         finished = done is None or done.is_set()  # قبل از شمردن خونده می‌شه تا جمله‌ای جا نمونه
         n = len(lines)
         j = i + 1
-        while j < n and j - i < 80 and lines[j]["end"] - lines[i]["start"] <= 240:
+        while j < n and j - i < 100 and lines[j]["end"] - lines[i]["start"] <= 360:
             j += 1
         if i >= n or (j == n and not finished):
             if finished:
@@ -2432,6 +2439,7 @@ def add_subtitles(path, tag=""):
         engine, speakers, lines, streamed = "Whisper", {}, None, False
         VOICE_LOCK.clear()
         TONE_BASE.clear()
+        TR_LOG.clear()
         if DUB:
             try:
                 import edge_tts  # noqa: F401
@@ -2501,7 +2509,8 @@ def add_subtitles(path, tag=""):
         notify(f"{tag}📝 {engine}: {len(items)} جمله، تا {fmt_ts(int(items[-1]['end']))} از {fmt_ts(int(duration))}"
                + (f"\n🎙 گوینده‌ها: {len(voices)} (صداهای {'، '.join(str(v) for v in voices.values())})" if DUB else "")
                + f"\n⏱ تشخیص گفتار {int(t_heard)}، ترجمه {int(t_tr)}، صداسازی {int(t_tts)} ثانیه"
-               + (f" (دریافت {int(DUB_TIMES.get('get', 0))}، پردازش {int(DUB_TIMES.get('proc', 0))}، {DUB_TIMES.get('n', 0)} تکه)" if DUB else ""))
+               + (f" (دریافت {int(DUB_TIMES.get('get', 0))}، پردازش {int(DUB_TIMES.get('proc', 0))}، {DUB_TIMES.get('n', 0)} تکه)" if DUB else "")
+               + (f"\n🌐 درخواست‌های ترجمه: {' | '.join(TR_LOG)}" if TR_LOG else ""))
         graph, codec = "", []
         if SUB_ON:
             with open(srt, "w", encoding="utf-8") as fh:
