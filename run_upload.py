@@ -2829,7 +2829,63 @@ def local_voice_demo():
            + ("\n⚠️ " + "\n⚠️ ".join(errors) if errors else ""))
 
 
+def mix_voice_demo():
+    """/voice mix: فیلترهای جیغ‌جیغو، کارتونی، پسربچه و دختربچه روی Piper (امیر و گایرو) و tiny-ava معمولی."""
+    notify("🎙 دارم فیلترها رو روی Piper و آوا می‌ذارم...")
+    if not ensure_ffmpeg():
+        return notify("❌ ffmpeg نصب نشد")
+    voices_dir, ava = os.path.expanduser("~/piper-voices"), os.path.expanduser("~/tiny-ava")
+    os.makedirs(voices_dir, exist_ok=True)
+    bases, errors, sent = [], [], 0
+    try:
+        pip_install("piper-tts")
+        for name, label in (("amir", "امیر"), ("gyro", "گایرو")):
+            model, wav = f"fa_IR-{name}-medium", f"base_{name}.wav"
+            try:
+                if not os.path.exists(os.path.join(voices_dir, model + ".onnx")):
+                    subprocess.run([sys.executable, "-m", "piper.download_voices", model, "--data-dir", voices_dir],
+                                   capture_output=True, timeout=600, check=True)
+                subprocess.run([sys.executable, "-m", "piper", "-m", model, "--data-dir", voices_dir, "-f", wav,
+                                "--", VOICE_TEXT], capture_output=True, timeout=300, check=True)
+                bases.append((label, wav))
+            except Exception as e:
+                errors.append(f"{name}: {str(e)[:150]}")
+    except Exception as e:
+        errors.append(f"Piper: {str(e)[:200]}")
+    try:
+        pip_install("onnxruntime")
+        if not os.path.exists(ava + "/models/parisa/tiny-ava-parisa.onnx"):
+            subprocess.run(["git", "clone", "--depth", "1", "https://github.com/mallahyari/tiny-ava.git", ava],
+                           capture_output=True, timeout=600, check=True)
+        subprocess.run([sys.executable, "-c", TINYAVA_SCRIPT, ava, "base_ava_", VOICE_TEXT], capture_output=True, timeout=600, check=True)
+        bases.append(("آوا", "base_ava_0.wav"))
+    except Exception as e:
+        errors.append(f"tiny-ava: {str(e)[:200]}")
+    styles = (("جیغ‌جیغو", 18), ("کارتونی", 7), ("پسربچه", 5), ("دختربچه", 4))
+    for label, wav in bases:
+        for style, num in styles:
+            out = "mix_tmp.wav"
+            try:
+                r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", wav, "-af", VOICES[num - 1][3], out],
+                                   capture_output=True, text=True, timeout=120)
+                if r.returncode != 0:
+                    raise RuntimeError((r.stderr or "")[-150:])
+                send_sample(out, f"{label} - {style}")
+                sent += 1
+            except Exception as e:
+                errors.append(f"{label} {style}: {str(e)[:100]}")
+            finally:
+                if os.path.exists(out):
+                    os.remove(out)
+    for f in ("base_amir.wav", "base_gyro.wav", "base_ava_0.wav", "base_ava_1.wav"):
+        if os.path.exists(f):
+            os.remove(f)
+    notify(f"✅ {sent} نمونه فرستاده شد. اسم هرکدوم که خوب بود رو بگو." + ("\n⚠️ " + "\n⚠️ ".join(errors) if errors else ""))
+
+
 def voice_demo():
+    if "mix" in _OPTS[1:]:
+        return mix_voice_demo()
     if "local" in _OPTS[1:]:
         return local_voice_demo()
     notify("🎙 در حال ساخت نمونه‌ی صداها...")
