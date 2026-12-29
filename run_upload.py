@@ -1921,7 +1921,7 @@ def assign_voices(lines, speakers):
     return out
 
 
-def tts_all(jobs, parallel=6):
+def tts_all(jobs, parallel=12):
     """jobs: [(متن، صدا، سرعت، فایل، زیروبمی)]؛ خروجی: اسم فایل‌هایی که ساخته شدن."""
     import asyncio
     import edge_tts
@@ -1991,58 +1991,89 @@ MOODS = {"excited": (8, 12), "happy": (4, 8), "question": (0, 6), "sad": (-10, -
          "calm": (-6, -2), "whisper": (-8, -4), "neutral": (0, 0)}
 
 
+def merge_for_dub(lines, max_gap=0.6, max_dur=9.0, max_chars=180):
+    """جمله‌های پشت‌سرهمِ یک گوینده یکی می‌شن: درخواست کمتر و لحن پیوسته‌تر."""
+    out = []
+    for x in lines:
+        g = out[-1] if out else None
+        if (g and g["speaker"] == x.get("speaker", "S1") and x["start"] - g["end"] <= max_gap
+                and x["end"] - g["start"] <= max_dur and len(g["text"]) + len(x["text"]) < max_chars):
+            g["text"] += " " + x["text"]
+            g["end"] = x["end"]
+            g["last"] = x
+        else:
+            out.append({"start": x["start"], "end": x["end"], "text": x["text"], "last": x,
+                        "speaker": x.get("speaker", "S1"), "mood": x.get("mood")})
+    return out
+
+
+DUB_TIMES = {}  # ثانیه‌ی دریافت صدا و پردازشش، برای پیام ربات
+
+
 def make_dub_track(lines, voices, duration, base):
-    """هر جمله با edge-tts ساخته و سر زمان خودش گذاشته می‌شه؛ خروجی یک wav هم‌طول ویدیو."""
+    """صدای هر جمله با edge-tts ساخته و سر زمان خودش گذاشته می‌شه؛ خروجی یک wav هم‌طول ویدیو."""
     try:
         import edge_tts  # noqa: F401
     except ImportError:
         pip_install("edge-tts")
+    from concurrent.futures import ThreadPoolExecutor
     rate = 24000
     buf = bytearray(int(duration * rate) * 2)
-    raw = base + "_l.raw"
-    todo = [x for x in lines if x.get("text")]
+    todo = merge_for_dub([x for x in lines if x.get("text")])
     jobs = []
     for n, x in enumerate(todo):
-        v = VOICES[voices[x.get("speaker", "S1")] - 1]
-        dr, dp = MOODS.get(x.get("mood"), (0, 0))
+        v = VOICES[voices[x["speaker"]] - 1]
+        dr, dp = MOODS.get(x["mood"], (0, 0))
         jobs.append((x["text"], v[1], f"{int(v[2].rstrip('%')) + dr:+d}%", f"{base}_l{n}.mp3", f"{dp:+d}Hz"))
+    t0 = time.time()
     made = tts_all(jobs)
-    failed, cursor = 0, 0.0
-    for n, x in enumerate(todo):
-        num = voices[x.get("speaker", "S1")]
-        flt = _pitch(DUB_SOFT[num]) if num in DUB_SOFT else VOICES[num - 1][3]
-        mp3 = jobs[n][3]
+    DUB_TIMES["get"], t0 = time.time() - t0, time.time()
+    progress("آماده‌سازی صداها", 0.7)
+
+    def process_one(n):
+        x, mp3 = todo[n], jobs[n][3]
         if mp3 not in made:
-            failed += 1
-            continue
-        trim = "silenceremove=start_periods=1:start_threshold=-45dB"
-        chain = (flt + "," if flt else "") + trim
+            return None
+        num = voices[x["speaker"]]
+        flt = _pitch(DUB_SOFT[num]) if num in DUB_SOFT else VOICES[num - 1][3]
+        chain = (flt + "," if flt else "") + "silenceremove=start_periods=1:start_threshold=-45dB"
 
         def render(af):
-            r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", mp3, "-af", af, "-ac", "1",
-                                "-ar", str(rate), "-f", "s16le", raw], capture_output=True, timeout=90)
+            r = subprocess.run([FF["ffmpeg"], "-loglevel", "error", "-threads", "1", "-i", mp3, "-af", af, "-ac", "1",
+                                "-ar", str(rate), "-f", "s16le", "-"], capture_output=True, timeout=90)
             if r.returncode != 0:
                 raise RuntimeError("ساخت صدای جمله با ffmpeg شکست خورد")
-            with open(raw, "rb") as fh:
-                return fh.read()
+            return r.stdout
 
-        start = max(x["start"], cursor)  # دو جمله روی هم نمی‌افتن
         nxt = todo[n + 1]["start"] if n + 1 < len(todo) else duration
-        room = max(nxt - start, 0.8)
         pcm = render(chain)
-        need = len(pcm) / 2 / rate / room
+        need = len(pcm) / 2 / rate / max(nxt - x["start"], 0.8)
         if need > 1.02:  # جا نمی‌شه: کمی تندتر
             pcm = render(chain + f",atempo={min(need, 1.45):.3f}")
+        return pcm
+
+    try:
+        with ThreadPoolExecutor(3) as ex:  # چند جمله همزمان پردازش می‌شن
+            clips = list(ex.map(process_one, range(len(todo))))
+    finally:
+        for j in jobs:
+            if os.path.exists(j[3]):
+                os.remove(j[3])
+    failed, cursor = 0, 0.0
+    for x, pcm in zip(todo, clips):
+        if pcm is None:
+            failed += 1
+            continue
+        start = max(x["start"], cursor)  # دو جمله روی هم نمی‌افتن
         a = int(start * rate) * 2
         pcm = pcm[:max(len(buf) - a, 0)]
         buf[a:a + len(pcm)] = pcm
         cursor = start + len(pcm) / 2 / rate
-        x["dub_end"] = cursor
-    for f_ in [j[3] for j in jobs] + [raw]:
-        if os.path.exists(f_):
-            os.remove(f_)
+        x["last"]["dub_end"] = cursor
+    DUB_TIMES["proc"] = time.time() - t0
     if not todo or failed > max(1, len(todo) // 10):
         raise RuntimeError(f"دوبله ساخته نشد ({failed} از {len(todo)} جمله خطا داد)")
+    DUB_TIMES["n"] = len(todo)
     path = base + "_dub.wav"
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
@@ -2219,7 +2250,8 @@ def add_subtitles(path, tag=""):
         t_tts = time.time() - t0
         notify(f"{tag}📝 {engine}: {len(items)} جمله، تا {fmt_ts(int(items[-1]['end']))} از {fmt_ts(int(duration))}"
                + (f"\n🎙 گوینده‌ها: {len(voices)} (صداهای {'، '.join(str(v) for v in voices.values())})" if DUB else "")
-               + f"\n⏱ تشخیص گفتار {int(t_heard)}، ترجمه {int(t_tr)}، صداسازی {int(t_tts)} ثانیه")
+               + f"\n⏱ تشخیص گفتار {int(t_heard)}، ترجمه {int(t_tr)}، صداسازی {int(t_tts)} ثانیه"
+               + (f" (دریافت {int(DUB_TIMES.get('get', 0))}، پردازش {int(DUB_TIMES.get('proc', 0))}، {DUB_TIMES.get('n', 0)} تکه)" if DUB else ""))
         graph, codec = "", []
         if SUB_ON:
             with open(srt, "w", encoding="utf-8") as fh:
