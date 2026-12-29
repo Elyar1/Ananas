@@ -2025,13 +2025,14 @@ class Prefetch:
     def __init__(self, base):
         from concurrent.futures import ThreadPoolExecutor
         self.base, self.files, self.n, self.pending = base, {}, 0, []
+        self.pcm = {}  # فایل -> صدای پردازش‌شده
         self.ex = ThreadPoolExecutor(1)
 
     def add(self, lines, speakers):
         items = [x for x in lines if x.get("text")]
         if not items:
             return
-        voices, jobs, keys = assign_voices(items, speakers), [], []
+        voices, jobs, chains = assign_voices(items, speakers), [], {}
         for x in merge_for_dub(items):
             key = tts_job(x, voices)
             if key in self.files:
@@ -2039,8 +2040,17 @@ class Prefetch:
             self.files[key] = f"{self.base}_c{self.n}.mp3"
             self.n += 1
             jobs.append((key[0], key[1], key[2], self.files[key], key[3]))
+            chains[self.files[key]] = voice_chain(voices[x["speaker"]])
         if jobs:
-            self.pending.append(self.ex.submit(tts_all, jobs))
+            self.pending.append(self.ex.submit(self.fetch_and_render, jobs, chains))
+
+    def fetch_and_render(self, jobs, chains):
+        made = tts_all(jobs)
+        try:
+            self.pcm.update(render_clips({f: (f, chains[f]) for f in made}, 24000, quiet=True))
+        except Exception as e:  # بعداً دوباره پردازش می‌شن
+            print("early render failed", type(e).__name__)
+        return made
 
     def wait(self):
         """خروجی: کلید -> فایل، فقط برای اون‌هایی که ساخته شدن."""
@@ -2059,7 +2069,7 @@ class Prefetch:
                 os.remove(f)
 
 
-def render_clips(tasks, rate, size=20):
+def render_clips(tasks, rate, size=20, quiet=False):
     """tasks: [(فایل ورودی، فیلتر)]؛ هر ۲۰ تا با یک بار اجرای ffmpeg پردازش می‌شن."""
     def run(group):
         cmd = [FF["ffmpeg"], "-y", "-loglevel", "error"]
@@ -2067,7 +2077,7 @@ def render_clips(tasks, rate, size=20):
             cmd += ["-i", src]
         graph = ";".join(f"[{i}:a]{flt}[o{i}]" for i, (_, (_s, flt)) in enumerate(group))
         cmd += ["-filter_complex", graph]
-        outs = [f"{src}.{n}.raw" for n, (src, _f) in group]
+        outs = [f"{src}.{i}.raw" for i, (_n, (src, _f)) in enumerate(group)]
         for i, o in enumerate(outs):
             cmd += ["-map", f"[o{i}]", "-ac", "1", "-ar", str(rate), "-f", "s16le", o]
         try:
@@ -2090,8 +2100,15 @@ def render_clips(tasks, rate, size=20):
     out = {}
     for i in range(0, len(items), size):
         out.update(run(items[i:i + size]))
-        progress(f"پردازش صدا {min(i + size, len(items))} از {len(items)}", 0.7)
+        if not quiet:
+            progress(f"پردازش صدا {min(i + size, len(items))} از {len(items)}", 0.7)
     return out
+
+
+def voice_chain(num):
+    """فیلتر ffmpeg صدای شماره‌ی num برای دوبله (با بریدن سکوت اول)."""
+    flt = _pitch(DUB_SOFT[num]) if num in DUB_SOFT else VOICES[num - 1][3]
+    return (flt + "," if flt else "") + "silenceremove=start_periods=1:start_threshold=-45dB"
 
 
 def make_dub_track(lines, voices, duration, base, prefetch=None):
@@ -2118,12 +2135,13 @@ def make_dub_track(lines, voices, duration, base, prefetch=None):
     progress("آماده‌سازی صداها", 0.7)
 
     def chain_for(x):
-        num = voices[x["speaker"]]
-        flt = _pitch(DUB_SOFT[num]) if num in DUB_SOFT else VOICES[num - 1][3]
-        return (flt + "," if flt else "") + "silenceremove=start_periods=1:start_threshold=-45dB"
+        return voice_chain(voices[x["speaker"]])
 
     try:
-        pcms = render_clips({n: (paths[n], chain_for(x)) for n, x in enumerate(todo) if paths[n] in made}, rate)
+        early = prefetch.pcm if prefetch else {}  # موقع انتظار ترجمه پردازش شده
+        pcms = {n: early[paths[n]] for n in range(len(todo)) if paths[n] in early}
+        pcms.update(render_clips({n: (paths[n], chain_for(x)) for n, x in enumerate(todo)
+                                  if paths[n] in made and n not in pcms}, rate))
         faster = {}  # تکه‌هایی که جا نمی‌شن: یک دور دیگه، کمی تندتر
         for n, pcm in pcms.items():
             nxt = todo[n + 1]["start"] if n + 1 < len(todo) else duration
