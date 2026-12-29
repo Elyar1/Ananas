@@ -741,6 +741,8 @@ def parse_json_loose(t):
 
 def gemini(model, system, user, image=None):
     out = gemini_raw(model, system, user, image)
+    if isinstance(out, list) and out and isinstance(out[0], dict):
+        out = out[0]
     if (ONVAN_PRO or ONVAN_MAX) and isinstance(out, dict):  # قبل از هر پردازشی «آپارات» حذف می‌شه
         for k in ("title", "description", "topic", "sentence1", "sentence2"):
             if isinstance(out.get(k), str):
@@ -1734,7 +1736,7 @@ def sub_request(path, dead):
             try:
                 r.raise_for_status()
                 t = "".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"])
-                return parse_json_loose(t)["subs"]
+                return as_object(parse_json_loose(t), "subs")["subs"]
             except Exception as e:
                 print("subtitle model failed", type(e).__name__)
     if len(dead) == 3:
@@ -1881,6 +1883,18 @@ class TinyAsrStream:
 TR_LOG = []  # زمان و خطای هر درخواست ترجمه، برای پیام ربات
 
 
+def as_object(out, key):
+    """خروجی جمینای رو به شکل {key: [...]} درمیاره؛ لیست خام هم قبول می‌شه."""
+    if isinstance(out, list):
+        if len(out) == 1 and isinstance(out[0], dict) and key in out[0]:
+            out = out[0]
+        else:
+            out = {key: out}
+    if not isinstance(out, dict) or not isinstance(out.get(key), list):
+        raise ValueError("bad shape")
+    return out
+
+
 def gemini_audio_json(system, audio, extra, dead):
     with open(audio, "rb") as fh:
         data = base64.b64encode(fh.read()).decode()
@@ -1901,7 +1915,7 @@ def gemini_audio_json(system, audio, extra, dead):
                 continue
         try:
             r.raise_for_status()
-            out = parse_json_loose("".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"]))
+            out = as_object(parse_json_loose("".join(x.get("text", "") for x in r.json()["candidates"][0]["content"]["parts"])), "lines")
             TR_LOG.append(f"{name}: {int(time.time() - t0)}ث")
             return out
         except Exception as e:
@@ -2644,7 +2658,8 @@ def process(ctx, idx, total, mid, cid, proc, start_next):
         return ok_n, n_parts
     except Exception as e:
         print("stage failed: process")
-        notify(f"{tag}❌ خطا: {type(e).__name__}: {str(e)[:400]}")
+        where = " > ".join(f"{x.name}:{x.lineno}" for x in traceback.extract_tb(e.__traceback__)[-3:])
+        notify(f"{tag}❌ خطا: {type(e).__name__}: {str(e)[:400]}\n📍 {where}")
         S.done += 1
         S.frac = 0.0
         return 0, 1
