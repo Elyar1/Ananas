@@ -1855,7 +1855,7 @@ def gemini_audio_json(system, audio, extra, dead):
     raise RuntimeError("جمینای ترجمه رو نساخت؛ دوباره بفرست")
 
 
-def translate_lines(audio, lines):
+def translate_lines(audio, lines, on_batch=None):
     """ترجمه + تشخیص گوینده، در بسته‌های حداکثر ۶ دقیقه‌ای؛ فهرست گوینده‌ها بین بسته‌ها منتقل می‌شه."""
     speakers, dead, i = {}, set(), 0
     while i < len(lines):
@@ -1893,6 +1893,8 @@ def translate_lines(audio, lines):
         finally:
             if os.path.exists(piece):
                 os.remove(piece)
+        if on_batch:
+            on_batch(lines[:j], speakers)
         i = j
     return speakers
 
@@ -2010,51 +2012,126 @@ def merge_for_dub(lines, max_gap=0.6, max_dur=9.0, max_chars=180):
 DUB_TIMES = {}  # ثانیه‌ی دریافت صدا و پردازشش، برای پیام ربات
 
 
-def make_dub_track(lines, voices, duration, base):
+def tts_job(x, voices):
+    """(متن، صدا، سرعت، زیروبمی) برای یک تکه؛ کلید کش هم هست."""
+    v = VOICES[voices[x["speaker"]] - 1]
+    dr, dp = MOODS.get(x["mood"], (0, 0))
+    return (x["text"], v[1], f"{int(v[2].rstrip('%')) + dr:+d}%", f"{dp:+d}Hz")
+
+
+class Prefetch:
+    """هر بسته‌ی ترجمه که آماده شد، صداش همون موقع در پس‌زمینه گرفته می‌شه."""
+
+    def __init__(self, base):
+        from concurrent.futures import ThreadPoolExecutor
+        self.base, self.files, self.n, self.pending = base, {}, 0, []
+        self.ex = ThreadPoolExecutor(1)
+
+    def add(self, lines, speakers):
+        items = [x for x in lines if x.get("text")]
+        if not items:
+            return
+        voices, jobs, keys = assign_voices(items, speakers), [], []
+        for x in merge_for_dub(items):
+            key = tts_job(x, voices)
+            if key in self.files:
+                continue
+            self.files[key] = f"{self.base}_c{self.n}.mp3"
+            self.n += 1
+            jobs.append((key[0], key[1], key[2], self.files[key], key[3]))
+        if jobs:
+            self.pending.append(self.ex.submit(tts_all, jobs))
+
+    def wait(self):
+        """خروجی: کلید -> فایل، فقط برای اون‌هایی که ساخته شدن."""
+        made = set()
+        for f in self.pending:
+            try:
+                made |= f.result()
+            except Exception as e:
+                print("prefetch failed", type(e).__name__)
+        return {k: v for k, v in self.files.items() if v in made}
+
+    def close(self):
+        self.ex.shutdown(wait=True, cancel_futures=True)
+        for f in self.files.values():
+            if os.path.exists(f):
+                os.remove(f)
+
+
+def render_clips(tasks, rate, size=20):
+    """tasks: [(فایل ورودی، فیلتر)]؛ هر ۲۰ تا با یک بار اجرای ffmpeg پردازش می‌شن."""
+    def run(group):
+        cmd = [FF["ffmpeg"], "-y", "-loglevel", "error"]
+        for _, (src, _f) in group:
+            cmd += ["-i", src]
+        graph = ";".join(f"[{i}:a]{flt}[o{i}]" for i, (_, (_s, flt)) in enumerate(group))
+        cmd += ["-filter_complex", graph]
+        outs = [f"{src}.{n}.raw" for n, (src, _f) in group]
+        for i, o in enumerate(outs):
+            cmd += ["-map", f"[o{i}]", "-ac", "1", "-ar", str(rate), "-f", "s16le", o]
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=300)
+            if r.returncode != 0:
+                if len(group) == 1:
+                    raise RuntimeError("ساخت صدای جمله با ffmpeg شکست خورد")
+                return [x for item in group for x in run([item])]  # یکی خرابه: تک‌تک
+            data = []
+            for (n, _), o in zip(group, outs):
+                with open(o, "rb") as fh:
+                    data.append((n, fh.read()))
+            return data
+        finally:
+            for o in outs:
+                if os.path.exists(o):
+                    os.remove(o)
+
+    items = list(tasks.items())
+    out = {}
+    for i in range(0, len(items), size):
+        out.update(run(items[i:i + size]))
+        progress(f"پردازش صدا {min(i + size, len(items))} از {len(items)}", 0.7)
+    return out
+
+
+def make_dub_track(lines, voices, duration, base, prefetch=None):
     """صدای هر جمله با edge-tts ساخته و سر زمان خودش گذاشته می‌شه؛ خروجی یک wav هم‌طول ویدیو."""
     try:
         import edge_tts  # noqa: F401
     except ImportError:
         pip_install("edge-tts")
-    from concurrent.futures import ThreadPoolExecutor
     rate = 24000
     buf = bytearray(int(duration * rate) * 2)
     todo = merge_for_dub([x for x in lines if x.get("text")])
-    jobs = []
-    for n, x in enumerate(todo):
-        v = VOICES[voices[x["speaker"]] - 1]
-        dr, dp = MOODS.get(x["mood"], (0, 0))
-        jobs.append((x["text"], v[1], f"{int(v[2].rstrip('%')) + dr:+d}%", f"{base}_l{n}.mp3", f"{dp:+d}Hz"))
     t0 = time.time()
-    made = tts_all(jobs)
+    ready = prefetch.wait() if prefetch else {}
+    paths, jobs = [], []
+    for n, x in enumerate(todo):
+        key = tts_job(x, voices)
+        if key in ready:
+            paths.append(ready[key])
+        else:  # از قبل گرفته نشده (مثلاً مرز دو بسته)
+            paths.append(f"{base}_l{n}.mp3")
+            jobs.append((key[0], key[1], key[2], paths[-1], key[3]))
+    made = (tts_all(jobs) if jobs else set()) | set(ready.values())
     DUB_TIMES["get"], t0 = time.time() - t0, time.time()
     progress("آماده‌سازی صداها", 0.7)
 
-    def process_one(n):
-        x, mp3 = todo[n], jobs[n][3]
-        if mp3 not in made:
-            return None
+    def chain_for(x):
         num = voices[x["speaker"]]
         flt = _pitch(DUB_SOFT[num]) if num in DUB_SOFT else VOICES[num - 1][3]
-        chain = (flt + "," if flt else "") + "silenceremove=start_periods=1:start_threshold=-45dB"
-
-        def render(af):
-            r = subprocess.run([FF["ffmpeg"], "-loglevel", "error", "-threads", "1", "-i", mp3, "-af", af, "-ac", "1",
-                                "-ar", str(rate), "-f", "s16le", "-"], capture_output=True, timeout=90)
-            if r.returncode != 0:
-                raise RuntimeError("ساخت صدای جمله با ffmpeg شکست خورد")
-            return r.stdout
-
-        nxt = todo[n + 1]["start"] if n + 1 < len(todo) else duration
-        pcm = render(chain)
-        need = len(pcm) / 2 / rate / max(nxt - x["start"], 0.8)
-        if need > 1.02:  # جا نمی‌شه: کمی تندتر
-            pcm = render(chain + f",atempo={min(need, 1.45):.3f}")
-        return pcm
+        return (flt + "," if flt else "") + "silenceremove=start_periods=1:start_threshold=-45dB"
 
     try:
-        with ThreadPoolExecutor(3) as ex:  # چند جمله همزمان پردازش می‌شن
-            clips = list(ex.map(process_one, range(len(todo))))
+        pcms = render_clips({n: (paths[n], chain_for(x)) for n, x in enumerate(todo) if paths[n] in made}, rate)
+        faster = {}  # تکه‌هایی که جا نمی‌شن: یک دور دیگه، کمی تندتر
+        for n, pcm in pcms.items():
+            nxt = todo[n + 1]["start"] if n + 1 < len(todo) else duration
+            need = len(pcm) / 2 / rate / max(nxt - todo[n]["start"], 0.8)
+            if need > 1.02:
+                faster[n] = (paths[n], chain_for(todo[n]) + f",atempo={min(need, 1.45):.3f}")
+        pcms.update(render_clips(faster, rate))
+        clips = [pcms.get(n) for n in range(len(todo))]
     finally:
         for j in jobs:
             if os.path.exists(j[3]):
@@ -2206,7 +2283,7 @@ def add_subtitles(path, tag=""):
         ensure_fa_font()
     base = os.path.splitext(os.path.basename(path))[0]
     audio, srt, out, dubwav = base + "_a.mp3", base + "_fa.srt", base + "_loc.mp4", None
-    t_start = time.time()
+    t_start, prefetch = time.time(), None
     try:
         r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", audio],
                            capture_output=True, timeout=900)
@@ -2237,7 +2314,13 @@ def add_subtitles(path, tag=""):
         if lines is None:
             lines = gemini_sub_lines(audio, base, duration)
         elif lines:
-            speakers = translate_lines(audio, lines)
+            if DUB:
+                try:
+                    import edge_tts  # noqa: F401
+                except ImportError:
+                    pip_install("edge-tts")
+                prefetch = Prefetch(base)
+            speakers = translate_lines(audio, lines, prefetch.add if prefetch else None)
         t_tr = time.time() - t_start - t_heard
         items = [x for x in lines if x.get("text")]
         if not items:
@@ -2246,7 +2329,7 @@ def add_subtitles(path, tag=""):
         voices = assign_voices(items, speakers) if DUB else {}
         t0 = time.time()
         if DUB:
-            dubwav = make_dub_track(items, voices, duration, base)
+            dubwav = make_dub_track(items, voices, duration, base, prefetch)
         t_tts = time.time() - t0
         notify(f"{tag}📝 {engine}: {len(items)} جمله، تا {fmt_ts(int(items[-1]['end']))} از {fmt_ts(int(duration))}"
                + (f"\n🎙 گوینده‌ها: {len(voices)} (صداهای {'، '.join(str(v) for v in voices.values())})" if DUB else "")
@@ -2269,7 +2352,7 @@ def add_subtitles(path, tag=""):
                    "[bg][voice]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]")
             cmd += ["-i", dubwav, "-i", envwav, "-filter_complex", (graph + ";" if graph else "") + mix, *vmap, "-map", "[a]"]
             cmd += codec or ["-c:v", "copy"]
-            cmd += ["-c:a", "aac", "-b:a", "160k"]
+            cmd += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k"]
         else:
             cmd += ["-filter_complex", graph, *vmap, "-map", "0:a?", *codec, "-c:a", "copy"]
         progress("رندر ویدیو", 0.75)
@@ -2280,6 +2363,8 @@ def add_subtitles(path, tag=""):
         notify(f"{tag}⏱ رندر {int(time.time() - t0)} ثانیه، کل آماده‌سازی {int(time.time() - t_start)} ثانیه")
         return out
     finally:
+        if prefetch:
+            prefetch.close()
         cleanup_overlay(base)
         for p in (audio, srt, dubwav, base + "_env.wav"):
             if p and os.path.exists(p):
