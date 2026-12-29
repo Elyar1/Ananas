@@ -1979,19 +1979,22 @@ def translate_lines(audio, lines, on_batch=None, done=None):
 
 
 # صدای هر نوع گوینده؛ عدد = شماره‌ی نمونه‌ی /voice. گوینده‌ی دوم از همون نوع، صدای بعدی لیست رو می‌گیره
-VOICE_BY_TYPE = {"narrator": (20, 21), "man": (20, 21), "old": (22,), "woman": (23,), "girl": (27,),
-                 "boy": (26,), "big": (22, 9), "cartoon": (25, 24)}
+# اولین انتخاب همیشه صدای خام (بدون فیلتر)؛ شماره‌ها: 20 امیر، 21 گایرو، 22 گنجی، 23 آوا
+VOICE_BY_TYPE = {"narrator": (20, 21), "man": (20, 21), "old": (22,), "woman": (23,), "girl": (23,),
+                 "boy": (21, 20), "big": (22, 20), "cartoon": (21, 20)}
 
 
 VOICE_LOCK = {}  # گوینده -> شماره‌ی صدا؛ از اولین باری که دیده می‌شه تا آخر ویدیو عوض نمی‌شه
-# اول صداهای روی سرور، بعد (اگه گوینده‌ها بیشتر بودن) edge تأییدشده
-FEMALE_POOL, MALE_POOL = (27, 23, 4, 7, 6), (20, 21, 26, 25, 24, 22, 5, 9, 18, 8)
+# اول خام‌ها؛ فیلتردارها (و بعد edge) فقط برای گوینده‌های اضافه
+FEMALE_POOL, MALE_POOL = (23, 27, 4, 7, 6), (20, 21, 22, 26, 25, 24, 5, 9, 18, 8)
 
 
 def assign_voices(lines, speakers):
     """هر گوینده صدای خودش رو داره؛ تا وقتی صدای استفاده‌نشده هست، دو نفر صدای یکسان نمی‌گیرن."""
+    count = {}
     for x in lines:
-        sp = x.get("speaker", "S1")
+        count[x.get("speaker", "S1")] = count.get(x.get("speaker", "S1"), 0) + 1
+    for sp in sorted(count, key=lambda k: -count[k]):  # پرحرف‌ترها اول صدا برمی‌دارن
         if sp in VOICE_LOCK:
             continue
         if DUB == "one":
