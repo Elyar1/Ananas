@@ -60,7 +60,7 @@ SUB_ON = "sub" in _OPTS[1:]  # /sub on
 LOGO_CHANNEL, LOGO_NAME = "main", "کانال تک"
 WM_ON = "wm" in _OPTS[1:] and (os.environ.get("CHANNEL") or "main").strip().lower() == LOGO_CHANNEL
 PROMO_ON = "promo" in _OPTS[1:]  # /promo on : پیام حمایت
-DUB = "multi" if "dub" in _OPTS[1:] else "one" if "dub1" in _OPTS[1:] else ""  # /dub on | /dub one
+DUB = "multi" if "dub" in _OPTS[1:] else "one" if "dub1" in _OPTS[1:] else "fast" if "dubfast" in _OPTS[1:] else ""  # /dub on | /dub one
 ONVAN_PRO = _OPTS[0] == "1"  # /onvan pro on: پرامپت «عنوان پرو»
 ONVAN_MAX = _OPTS[0] == "2"  # /onvan max on: «پرو مکس»، عنوان و برچسب با فرمول ثابت
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
@@ -1798,7 +1798,7 @@ Return ONLY a JSON object {"speakers":[{"id":"S1","gender":"male","type":"man","
 - m: the mood of the line, one of excited, happy, question, sad, angry, calm, whisper, neutral.
 - s: who is speaking, decided by listening. The same person or character always gets the same id. known_speakers lists earlier voices with a sample of what each said: give the same id to the same voice until the end of the video, and a new id only for a clearly different voice.
 - gender: female or male, judged separately and carefully for each voice. Girls and boys sound alike: use the words, names and how others address them as clues too. Do not merge a female and a male voice into one speaker.
-- type: one of man, woman, boy, girl, narrator, big, cartoon. A female cartoon character is girl or woman, never cartoon.
+- type: one of man, woman, boy, girl, old, narrator, big, cartoon. A female cartoon character is girl or woman, never cartoon.
 - If a line is singing or not speech, set fa to "".
 - Never use romantic words (دوست دختر، دوست پسر، ازدواج، عروسی، کراش، عشق، عاشق)."""
 
@@ -1979,12 +1979,13 @@ def translate_lines(audio, lines, on_batch=None, done=None):
 
 
 # صدای هر نوع گوینده؛ عدد = شماره‌ی نمونه‌ی /voice. گوینده‌ی دوم از همون نوع، صدای بعدی لیست رو می‌گیره
-VOICE_BY_TYPE = {"narrator": (15, 1), "man": (2, 15), "woman": (1, 3), "boy": (5, 19), "girl": (4, 3),
-                 "big": (19, 9), "cartoon": (18, 8)}
+VOICE_BY_TYPE = {"narrator": (20, 21), "man": (20, 21), "old": (22,), "woman": (23,), "girl": (27,),
+                 "boy": (26,), "big": (22, 9), "cartoon": (25, 24)}
 
 
 VOICE_LOCK = {}  # گوینده -> شماره‌ی صدا؛ از اولین باری که دیده می‌شه تا آخر ویدیو عوض نمی‌شه
-FEMALE_POOL, MALE_POOL = (4, 1, 3, 8, 12, 7, 6), (5, 2, 18, 19, 15, 9, 11)
+# اول صداهای روی سرور، بعد (اگه گوینده‌ها بیشتر بودن) edge تأییدشده
+FEMALE_POOL, MALE_POOL = (27, 23, 4, 7, 6), (20, 21, 26, 25, 24, 22, 5, 9, 18, 8)
 
 
 def assign_voices(lines, speakers):
@@ -1994,7 +1995,7 @@ def assign_voices(lines, speakers):
         if sp in VOICE_LOCK:
             continue
         if DUB == "one":
-            VOICE_LOCK[sp] = 15
+            VOICE_LOCK[sp] = 20
             continue
         info = speakers.get(sp, {})
         t = str(info.get("type") or "narrator")
@@ -2002,13 +2003,32 @@ def assign_voices(lines, speakers):
         if female and t not in ("girl", "woman"):
             t = "woman" if t in ("man", "narrator") else "girl"  # صدای زنانه هیچ‌وقت صدای مردانه نمی‌گیره
         pool = FEMALE_POOL if female else MALE_POOL
-        order = [n for n in VOICE_BY_TYPE.get(t, VOICE_BY_TYPE["narrator"]) if n in pool] + list(pool)
+        want = VOICE_BY_TYPE.get(t, VOICE_BY_TYPE["narrator"])
+        if DUB == "fast":  # فقط edge
+            pool = (4, 7, 6) if female else (5, 9, 18, 8)
+            want = {"girl": (4,), "boy": (5,), "cartoon": (18, 8), "big": (9,)}.get(t, ())
+        order = [n for n in want if n in pool] + list(pool)
         used = list(VOICE_LOCK.values())
         VOICE_LOCK[sp] = min(order, key=used.count)  # کم‌استفاده‌ترین، به ترتیب مناسب بودن
     return {x.get("speaker", "S1"): VOICE_LOCK[x.get("speaker", "S1")] for x in lines}
 
 
 def tts_all(jobs, parallel=12):
+    """صداهای روی سرور یکی‌یکی ساخته می‌شن؛ هرکدوم شکست بخوره با edge خونده می‌شه."""
+    edge, done = [], set()
+    for text, voice, speed, out, pitch in jobs:
+        if voice.startswith("piper:") or voice == "ava":
+            if LOCAL.say(text, voice, out):
+                done.add(out)
+                if len(done) % 10 == 0:
+                    progress(f"صداسازی روی سرور {len(done)}", 0.6)
+                continue
+            voice = DILARA if voice == "ava" else FARID
+        edge.append((text, voice, speed, out, pitch))
+    return done | (edge_all(edge, parallel) if edge else set())
+
+
+def edge_all(jobs, parallel):
     """jobs: [(متن، صدا، سرعت، فایل، زیروبمی)]؛ خروجی: اسم فایل‌هایی که ساخته شدن."""
     import asyncio
     import edge_tts
@@ -2459,6 +2479,7 @@ def add_subtitles(path, tag=""):
                 import edge_tts  # noqa: F401
             except ImportError:
                 pip_install("edge-tts")
+        LOCAL.errors, LOCAL.secs = [], 0.0
         folder = tinyasr_dir()
         if folder and not TONE_ON:  # تشخیص گفتار و ترجمه هم‌زمان
             stream = TinyAsrStream(audio, folder)
@@ -2524,6 +2545,8 @@ def add_subtitles(path, tag=""):
                + (f"\n🎙 گوینده‌ها: {len(voices)} (صداهای {'، '.join(str(v) for v in voices.values())})" if DUB else "")
                + f"\n⏱ تشخیص گفتار {int(t_heard)}، ترجمه {int(t_tr)}، صداسازی {int(t_tts)} ثانیه"
                + (f" (دریافت {int(DUB_TIMES.get('get', 0))}، پردازش {int(DUB_TIMES.get('proc', 0))}، {DUB_TIMES.get('n', 0)} تکه)" if DUB else "")
+               + (f"\n🗣 صداسازی روی سرور {int(LOCAL.secs)} ثانیه" if LOCAL.secs else "")
+               + (f"\n⚠️ صدای محلی: {LOCAL.errors[0]} ({len(LOCAL.errors)} خطا، با edge خونده شد)" if LOCAL.errors else "")
                + (f"\n🌐 درخواست‌های ترجمه: {' | '.join(TR_LOG)}" if TR_LOG else ""))
         graph, codec = "", []
         if SUB_ON:
@@ -2829,6 +2852,170 @@ def local_voice_demo():
            + ("\n⚠️ " + "\n⚠️ ".join(errors) if errors else ""))
 
 
+# 20 به بعد: صداهای روی خود سرور که مالک تأیید کرد (لحن طبیعی‌تر)
+VOICES += (
+    ("امیر", "piper:amir", "+0%", ""),
+    ("گایرو", "piper:gyro", "+0%", ""),
+    ("پیرمرد (گنجی)", "piper:ganji", "+0%", ""),
+    ("آوا", "ava", "+0%", ""),
+    ("گایرو جیغ‌جیغو", "piper:gyro", "+0%", VOICES[17][3]),
+    ("گایرو کارتونی", "piper:gyro", "+0%", VOICES[6][3]),
+    ("گایرو پسربچه", "piper:gyro", "+0%", VOICES[4][3]),
+    ("آوا دختربچه", "ava", "+0%", VOICES[3][3]),
+)
+
+# پروسه‌ی ماندگار: هر مدل یک بار بار می‌شه؛ هر خط ورودی یک جمله
+LOCAL_WORKER = r"""
+import json, os, sys, wave
+import numpy as np
+import onnxruntime as ort
+_Session = ort.InferenceSession
+def _limited(path, sess_options=None, *a, **k):
+    # پیش‌فرض به تعداد هسته‌های کل ماشین رشته می‌سازه و زیر سقف 1.25 هسته خیلی کند می‌شه
+    o = sess_options or ort.SessionOptions()
+    o.intra_op_num_threads, o.inter_op_num_threads = 2, 1
+    return _Session(path, o, *a, **k)
+ort.InferenceSession = _limited
+PV, AVA = {}, {}
+
+def piper(name, text, out):
+    if name not in PV:
+        from piper import PiperVoice
+        PV[name] = PiperVoice.load(os.path.expanduser("~/piper-voices/fa_IR-%s-medium.onnx" % name))
+    with wave.open(out, "wb") as w:
+        if hasattr(PV[name], "synthesize_wav"):
+            PV[name].synthesize_wav(text, w)
+        else:  # نسخه‌ی قدیمی piper
+            PV[name].synthesize(text, w)
+
+def ava(text, out):
+    root = os.path.expanduser("~/tiny-ava")
+    if not AVA:
+        meta = json.load(open(root + "/models/parisa/tiny-ava-parisa.json", encoding="utf-8"))
+        AVA.update(enc=ort.InferenceSession(root + "/demo/assets/g2p/g2p_encoder.onnx"),
+                   dec=ort.InferenceSession(root + "/demo/assets/g2p/g2p_decoder.onnx"),
+                   tts=ort.InferenceSession(root + "/models/parisa/tiny-ava-parisa.onnx"),
+                   ids={s: i for i, s in enumerate(meta["symbols"])}, phones=set(meta["symbols"][17:]))
+    ipa = {"a": "a", "A": "ɑ", "e": "e", "o": "o", "i": "i", "u": "u", "p": "p", "b": "b", "t": "t", "d": "d", "k": "k",
+           "g": "ɡ", "q": "q", "?": "ʔ", "f": "f", "v": "v", "s": "s", "z": "z", "S": "ʃ", "Z": "ʒ", "x": "x", "h": "h",
+           "C": "tʃ", "j": "dʒ", "m": "m", "n": "n", "l": "l", "r": "r", "y": "j"}
+    vowels = {"a", "e", "o", "i", "u", "ɑ"}
+    ids = np.array([[b + 3 for b in text.encode("utf-8")] + [1]], dtype=np.int64)
+    attn = np.ones_like(ids)
+    (eh,) = AVA["enc"].run(None, {"input_ids": ids, "attention_mask": attn})
+    got = [0]
+    for _ in range(384):
+        (lg,) = AVA["dec"].run(None, {"decoder_input_ids": np.array([got], dtype=np.int64),
+                                      "encoder_hidden_states": eh, "encoder_attention_mask": attn})
+        n = int(lg[0, -1].argmax())
+        if n == 1:
+            break
+        got.append(n)
+    roman = bytes(i - 3 for i in got[1:] if 3 <= i <= 258).decode("utf-8", errors="ignore").strip()
+    syms, stress = ["<bos>"], [0]
+    for rw in roman.split():
+        if syms[-1] in AVA["phones"]:
+            syms.append("<sp>"); stress.append(0)
+        stem, ez = (rw[:-3], "ye") if rw.endswith("-ye") else (rw[:-2], "e") if rw.endswith("-e") else (rw, "")
+        stem = stem.replace("-", "")
+        if len(stem) >= 2 and stem[0] == "?" and stem[1] in "aAeoiu":
+            stem = stem[1:]
+        ph = [[ipa[c], 0] for c in stem if c in ipa]
+        for i in range(len(ph) - 1, -1, -1):
+            if ph[i][0] in vowels:
+                ph[i][1] = 1
+                break
+        ph += [[ipa[c], 2 if ipa[c] in vowels else 0] for c in ez if c in ipa]
+        for a, b in ph:
+            syms.append(a); stress.append(b)
+    syms += ["?" if text.rstrip().endswith(("?", "؟")) and "?" in AVA["ids"] else ".", "<eos>"]; stress += [0, 0]
+    audio, _ = AVA["tts"].run(None, {"tokens": np.array([[AVA["ids"][x] for x in syms]], dtype=np.int64),
+        "stress": np.array([stress], dtype=np.int64), "voice": np.array([0], dtype=np.int64),
+        "speed": np.array([1.0], dtype=np.float32), "pitch_shift": np.array([0.0], dtype=np.float32),
+        "pitch_range": np.array([1.1], dtype=np.float32)})
+    pcm = (np.clip(audio[0], -0.99, 0.99) * 32767).astype(np.int16)
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(pcm.tobytes())
+
+for line in sys.stdin:
+    j = json.loads(line)
+    try:
+        if j["voice"] == "ava":
+            ava(j["text"], j["out"])
+        else:
+            piper(j["voice"].split(":")[1], j["text"], j["out"])
+        print("@ok", flush=True)
+    except Exception as e:
+        print("@err %s: %s" % (type(e).__name__, str(e)[:150]), flush=True)
+"""
+
+
+def has_module(name):
+    import importlib.util
+    return importlib.util.find_spec(name) is not None
+
+
+class LocalTTS:
+    def __init__(self):
+        import threading
+        self.lock, self.proc, self.ready, self.broken, self.errors, self.secs = threading.Lock(), None, set(), set(), [], 0.0
+
+    def prepare(self, voice):
+        """نصب و دانلود مدل؛ فقط بار اول."""
+        if voice in self.ready:
+            return
+        if voice == "ava":
+            if not has_module("onnxruntime"):
+                pip_install("onnxruntime")
+            root = os.path.expanduser("~/tiny-ava")
+            if not os.path.exists(root + "/models/parisa/tiny-ava-parisa.onnx"):
+                subprocess.run(["git", "clone", "--depth", "1", "https://github.com/mallahyari/tiny-ava.git", root],
+                               capture_output=True, timeout=600, check=True)
+        else:
+            folder, model = os.path.expanduser("~/piper-voices"), f"fa_IR-{voice.split(':')[1]}-medium"
+            if not os.path.exists(os.path.join(folder, model + ".onnx")):
+                if not has_module("piper"):
+                    pip_install("piper-tts")
+                os.makedirs(folder, exist_ok=True)
+                subprocess.run([sys.executable, "-m", "piper.download_voices", model, "--data-dir", folder],
+                               capture_output=True, timeout=600, check=True)
+        self.ready.add(voice)
+
+    def say(self, text, voice, out):
+        import threading
+        with self.lock:
+            if voice in self.broken:
+                return False
+            try:
+                self.prepare(voice)
+                if not self.proc or self.proc.poll() is not None:
+                    self.proc = subprocess.Popen([sys.executable, "-c", LOCAL_WORKER], stdin=subprocess.PIPE,
+                                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+                t0 = time.time()
+                self.proc.stdin.write(json.dumps({"text": text, "voice": voice, "out": os.path.abspath(out)}) + "\n")
+                self.proc.stdin.flush()
+                timer = threading.Timer(90, self.proc.kill)
+                timer.start()
+                try:
+                    answer = "x"
+                    while answer and not answer.startswith("@"):
+                        answer = self.proc.stdout.readline()
+                finally:
+                    timer.cancel()
+                self.secs += time.time() - t0
+                if not answer.startswith("@ok"):
+                    raise RuntimeError(answer.strip() or "پروسه‌ی صدا بسته شد")
+                return True
+            except Exception as e:
+                self.errors.append(f"{voice}: {str(e)[:120]}")
+                if sum(x.startswith(voice + ":") for x in self.errors) >= 3:
+                    self.broken.add(voice)  # این صدا کار نمی‌کنه؛ بقیه‌ی جمله‌هاش با edge
+                return False
+
+
+LOCAL = LocalTTS()
+
+
 def mix_voice_demo():
     """/voice mix: فیلترهای جیغ‌جیغو، کارتونی، پسربچه و دختربچه روی Piper (امیر و گایرو) و tiny-ava معمولی."""
     notify("🎙 دارم فیلترها رو روی Piper و آوا می‌ذارم...")
@@ -2896,7 +3083,7 @@ def voice_demo():
     if r.returncode != 0:
         return notify("❌ نصب edge-tts نشد: " + (r.stderr or "")[-300:])
     sent, raw_cache, last = 0, {}, ""
-    for n, (name, voice, rate, flt) in enumerate(VOICES, 1):
+    for n, (name, voice, rate, flt) in enumerate(VOICES[:19], 1):
         raw, out = raw_cache.get((voice, rate)), f"voice_{n:02d}.mp3"
         try:
             if not raw:
@@ -2923,7 +3110,7 @@ def voice_demo():
                 os.remove(out)
     for raw in raw_cache.values():
         os.remove(raw)
-    notify(f"✅ {sent} از {len(VOICES)} نمونه فرستاده شد. شماره‌ی هرکدوم که خوشت اومد رو بگو." + (f"\n⚠️ آخرین خطا: {last}" if last else ""))
+    notify(f"✅ {sent} از 19 نمونه فرستاده شد. شماره‌ی هرکدوم که خوشت اومد رو بگو." + (f"\n⚠️ آخرین خطا: {last}" if last else ""))
 
 
 # ---------------- نصب TinyASR از فایلی که مالک به ربات داده (tinyasr.tgz) ----------------
