@@ -1795,7 +1795,7 @@ SYSTEM_DUB = """You localize a CHILDREN's video into Persian. You get the audio 
 Return ONLY a JSON object {"speakers":[{"id":"S1","gender":"male","type":"man","note":"short description of the voice"}],"lines":[{"i":0,"s":"S1","m":"happy","fa":"..."}]}.
 - One entry in lines for EVERY input i. fa: COLLOQUIAL spoken Persian as in a real cartoon dub (می‌خوام, نمی‌شه, بریم), never bookish; lively, with interjections where the original has them, and punctuation (! ? …) that guides intonation. Short enough to be said within the line's seconds.
 - m: the mood of the line, one of excited, happy, question, sad, angry, calm, whisper, neutral.
-- s: who is speaking, decided by listening. The same person or character always gets the same id. Reuse ids from known_speakers.
+- s: who is speaking, decided by listening. The same person or character always gets the same id. known_speakers lists earlier voices with a sample of what each said: give the same id to the same voice until the end of the video, and a new id only for a clearly different voice.
 - gender: female or male, judged separately and carefully for each voice. Girls and boys sound alike: use the words, names and how others address them as clues too. Do not merge a female and a male voice into one speaker.
 - type: one of man, woman, boy, girl, narrator, big, cartoon. A female cartoon character is girl or woman, never cartoon.
 - If a line is singing or not speech, set fa to "".
@@ -1829,6 +1829,56 @@ def tinyasr_lines(audio, folder):
     return group_words(words)
 
 
+class TinyAsrStream:
+    """TinyASR در پس‌زمینه؛ جمله‌ها همین‌طور که شنیده می‌شن به self.lines اضافه می‌شن."""
+
+    def __init__(self, audio, folder):
+        import threading
+        self.lines, self.done, self.error, self.took, self.procs = [], threading.Event(), None, 0, []
+        self.thread = threading.Thread(target=self.run, args=(audio, folder), daemon=True)
+        self.thread.start()
+
+    def run(self, audio, folder):
+        import threading
+        t0, timer, dec = time.time(), None, None
+        try:
+            dec = subprocess.Popen([FF["ffmpeg"], "-loglevel", "error", "-i", audio, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            cmd = [os.path.join(folder, "tinyasr_cli"), os.path.join(folder, "m/en-ru-uk.tzf"),
+                   os.path.join(folder, "m/silero_vad.onnx"), "en"]
+            if shutil.which("stdbuf"):
+                cmd = ["stdbuf", "-oL"] + cmd  # خروجی خط‌به‌خط برسه، نه آخر کار
+            asr = subprocess.Popen(cmd, stdin=dec.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            dec.stdout.close()
+            self.procs = [dec, asr]
+            timer = threading.Timer(1200, self.kill)
+            timer.start()
+            words = []
+            for line in asr.stdout:
+                for w in json.loads(line.decode("utf-8", errors="replace")):
+                    words.append((float(w["start"]), float(w["end"]), " " + str(w["text"]).strip()))
+                got = group_words(words)
+                if len(got) > 1:  # آخری شاید هنوز کامل نشده
+                    self.lines.extend(got[:-1])
+                    words = [w for w in words if w[0] >= got[-1]["start"]]
+            self.lines.extend(group_words(words))
+            if asr.wait() != 0 or dec.wait() != 0 or not self.lines:
+                raise RuntimeError("tinyasr متنی نداد یا ناتمام موند")
+        except Exception as e:
+            self.error = e
+        finally:
+            if timer:
+                timer.cancel()
+            self.kill()
+            self.took = time.time() - t0
+            self.done.set()
+
+    def kill(self):
+        for p in self.procs:
+            if p.poll() is None:
+                p.kill()
+
+
 def gemini_audio_json(system, audio, extra, dead):
     with open(audio, "rb") as fh:
         data = base64.b64encode(fh.read()).decode()
@@ -1855,14 +1905,21 @@ def gemini_audio_json(system, audio, extra, dead):
     raise RuntimeError("جمینای ترجمه رو نساخت؛ دوباره بفرست")
 
 
-def translate_lines(audio, lines, on_batch=None):
+def translate_lines(audio, lines, on_batch=None, done=None):
     """ترجمه + تشخیص گوینده، در بسته‌های حداکثر ۶ دقیقه‌ای؛ فهرست گوینده‌ها بین بسته‌ها منتقل می‌شه."""
     speakers, dead, i = {}, set(), 0
-    while i < len(lines):
-        progress(f"ترجمه {i} از {len(lines)} جمله", 0.15 + 0.15 * i / len(lines))
+    while True:
+        finished = done is None or done.is_set()  # قبل از شمردن خونده می‌شه تا جمله‌ای جا نمونه
+        n = len(lines)
         j = i + 1
-        while j < len(lines) and j - i < 100 and lines[j]["end"] - lines[i]["start"] <= 360:
+        while j < n and j - i < 80 and lines[j]["end"] - lines[i]["start"] <= 240:
             j += 1
+        if i >= n or (j == n and not finished):
+            if finished:
+                break
+            time.sleep(0.5)  # بسته هنوز پر نشده؛ منتظر تشخیص گفتار
+            continue
+        progress(f"ترجمه {i} تا {j} از {n} جمله" + ("" if finished else " (هم‌زمان با شنیدن)"), 0.15 + 0.15 * i / n)
         t0 = max(lines[i]["start"] - 0.2, 0)
         piece = os.path.splitext(audio)[0] + "_t.mp3"
         r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-ss", f"{t0:.2f}", "-i", audio,
@@ -1885,6 +1942,7 @@ def translate_lines(audio, lines, on_batch=None):
                         lines[k]["text"] = clean_words(" ".join(str(it.get("fa") or "").split()))
                         lines[k]["speaker"] = str(it.get("s") or "S1")
                         lines[k]["mood"] = str(it.get("m") or "neutral")
+                        speakers.get(lines[k]["speaker"], {}).setdefault("sample", lines[k]["src"][:80])
                         todo.remove(k)
                 if not todo:
                     break
@@ -1904,23 +1962,29 @@ VOICE_BY_TYPE = {"narrator": (15, 1), "man": (2, 15), "woman": (1, 3), "boy": (5
                  "big": (19, 9), "cartoon": (18, 8)}
 
 
+VOICE_LOCK = {}  # گوینده -> شماره‌ی صدا؛ از اولین باری که دیده می‌شه تا آخر ویدیو عوض نمی‌شه
+FEMALE_POOL, MALE_POOL = (4, 1, 3, 8, 12, 7, 6), (5, 2, 18, 19, 15, 9, 11)
+
+
 def assign_voices(lines, speakers):
-    """برای هر گوینده یک بار صدا انتخاب می‌شه و تا آخر ویدیو همون می‌مونه."""
-    used, out = {}, {}
+    """هر گوینده صدای خودش رو داره؛ تا وقتی صدای استفاده‌نشده هست، دو نفر صدای یکسان نمی‌گیرن."""
     for x in lines:
         sp = x.get("speaker", "S1")
-        if sp not in out:
-            if DUB == "one":
-                out[sp] = 15
-                continue
-            info = speakers.get(sp, {})
-            t = str(info.get("type") or "narrator")
-            if str(info.get("gender")).lower() == "female" and t not in ("girl", "woman"):
-                t = "woman" if t in ("man", "narrator") else "girl"  # صدای زنانه هیچ‌وقت صدای مردانه نمی‌گیره
-            opts = VOICE_BY_TYPE.get(t, VOICE_BY_TYPE["narrator"])
-            out[sp] = opts[used.get(t, 0) % len(opts)]
-            used[t] = used.get(t, 0) + 1
-    return out
+        if sp in VOICE_LOCK:
+            continue
+        if DUB == "one":
+            VOICE_LOCK[sp] = 15
+            continue
+        info = speakers.get(sp, {})
+        t = str(info.get("type") or "narrator")
+        female = str(info.get("gender")).lower() == "female" or t in ("girl", "woman")
+        if female and t not in ("girl", "woman"):
+            t = "woman" if t in ("man", "narrator") else "girl"  # صدای زنانه هیچ‌وقت صدای مردانه نمی‌گیره
+        pool = FEMALE_POOL if female else MALE_POOL
+        order = [n for n in VOICE_BY_TYPE.get(t, VOICE_BY_TYPE["narrator"]) if n in pool] + list(pool)
+        used = list(VOICE_LOCK.values())
+        VOICE_LOCK[sp] = min(order, key=used.count)  # کم‌استفاده‌ترین، به ترتیب مناسب بودن
+    return {x.get("speaker", "S1"): VOICE_LOCK[x.get("speaker", "S1")] for x in lines}
 
 
 def tts_all(jobs, parallel=12):
@@ -2365,41 +2429,64 @@ def add_subtitles(path, tag=""):
         duration = probe_duration(audio) or probe_duration(path)
         if not duration:
             raise RuntimeError("مدت ویدیو خونده نشد")
-        engine, speakers = "Whisper", {}
-        try:
-            lines, folder = None, tinyasr_dir()
-            if folder:
-                try:
-                    progress("تشخیص گفتار (TinyASR)", 0.05)
-                    lines, engine = tinyasr_lines(audio, folder), "TinyASR"
-                except Exception as e:
-                    notify(f"{tag}⚠️ TinyASR کار نکرد ({str(e)[:200]})؛ با Whisper ادامه می‌دم.")
-            if lines is None:
-                progress("تشخیص گفتار (Whisper)", 0.05)
-                lines = whisper_lines(audio)
-        except Exception as e:
-            tb = traceback.extract_tb(e.__traceback__)
-            where = " > ".join(f"{os.path.basename(x.filename)}:{x.lineno}" for x in tb[-3:])
-            notify(f"{tag}⚠️ Whisper کار نکرد ({type(e).__name__}: {str(e)[:200]} | {where})؛ با جمینای ادامه می‌دم.")
-            engine, lines = "Gemini", None
-        t_heard, t_tr = time.time() - t_start, 0
-        if lines is None:
-            lines = gemini_sub_lines(audio, base, duration)
-        elif lines:
-            if DUB:
-                try:
-                    import edge_tts  # noqa: F401
-                except ImportError:
-                    pip_install("edge-tts")
-                prefetch = Prefetch(base)
-                TONE_BASE.clear()
-                if TONE_ON:
+        engine, speakers, lines, streamed = "Whisper", {}, None, False
+        VOICE_LOCK.clear()
+        TONE_BASE.clear()
+        if DUB:
+            try:
+                import edge_tts  # noqa: F401
+            except ImportError:
+                pip_install("edge-tts")
+        folder = tinyasr_dir()
+        if folder and not TONE_ON:  # تشخیص گفتار و ترجمه هم‌زمان
+            stream = TinyAsrStream(audio, folder)
+            prefetch = Prefetch(base) if DUB else None
+            try:
+                progress("تشخیص گفتار و ترجمه", 0.05)
+                speakers = translate_lines(audio, stream.lines, prefetch.add if prefetch else None, stream.done)
+            finally:
+                stream.kill()
+            if stream.error:
+                notify(f"{tag}⚠️ TinyASR کار نکرد ({str(stream.error)[:200]})؛ با Whisper ادامه می‌دم.")
+                if prefetch:
+                    prefetch.close()
+                    prefetch = None
+                VOICE_LOCK.clear()
+                speakers, folder = {}, ""
+            else:
+                lines, engine, streamed = stream.lines, "TinyASR", True
+                t_heard = stream.took
+                t_tr = max(time.time() - t_start - t_heard, 0)  # فقط وقتی که بعد از شنیدن منتظر ترجمه موندیم
+        if not streamed:
+            try:
+                lines = None
+                if folder and TONE_ON:
                     try:
-                        measure_tone(audio, lines)
+                        progress("تشخیص گفتار (TinyASR)", 0.05)
+                        lines, engine = tinyasr_lines(audio, folder), "TinyASR"
                     except Exception as e:
-                        notify(f"{tag}⚠️ لحن‌سنجی کار نکرد ({type(e).__name__})؛ بدون اون ادامه می‌دم.")
-            speakers = translate_lines(audio, lines, prefetch.add if prefetch else None)
-        t_tr = time.time() - t_start - t_heard
+                        notify(f"{tag}⚠️ TinyASR کار نکرد ({str(e)[:200]})؛ با Whisper ادامه می‌دم.")
+                if lines is None:
+                    progress("تشخیص گفتار (Whisper)", 0.05)
+                    lines = whisper_lines(audio)
+            except Exception as e:
+                tb = traceback.extract_tb(e.__traceback__)
+                where = " > ".join(f"{os.path.basename(x.filename)}:{x.lineno}" for x in tb[-3:])
+                notify(f"{tag}⚠️ Whisper کار نکرد ({type(e).__name__}: {str(e)[:200]} | {where})؛ با جمینای ادامه می‌دم.")
+                engine, lines = "Gemini", None
+            t_heard, t_tr = time.time() - t_start, 0
+            if lines is None:
+                lines = gemini_sub_lines(audio, base, duration)
+            elif lines:
+                if DUB:
+                    prefetch = Prefetch(base)
+                    if TONE_ON:
+                        try:
+                            measure_tone(audio, lines)
+                        except Exception as e:
+                            notify(f"{tag}⚠️ لحن‌سنجی کار نکرد ({type(e).__name__})؛ بدون اون ادامه می‌دم.")
+                speakers = translate_lines(audio, lines, prefetch.add if prefetch else None)
+            t_tr = time.time() - t_start - t_heard
         items = [x for x in lines if x.get("text")]
         if not items:
             notify(f"{tag}ℹ️ حرفی توی ویدیو پیدا نشد؛ بدون زیرنویس و دوبله.")
@@ -2592,7 +2679,7 @@ VOICES = (
 
 
 # در دوبله تغییر زیروبمی ملایم‌تره تا صدا رباتی نشه (نمونه‌های /voice دست نمی‌خورن)
-DUB_SOFT = {4: 1.22, 5: 1.18, 19: 0.93, 3: 1.08, 9: 0.86, 8: 1.3, 18: 1.3}
+DUB_SOFT = {}  # خالی: دوبله از همون فیلترهای قوی /voice استفاده می‌کنه تا صداها از هم جدا باشن
 
 
 def voice_demo():
