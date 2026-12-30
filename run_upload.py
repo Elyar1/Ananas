@@ -1,4 +1,4 @@
-import math, os, re, sys, json, time, base64, wave, importlib, traceback, atexit, difflib, random, shutil, subprocess, threading, datetime as dt
+import math, textwrap, os, re, sys, json, time, base64, wave, importlib, traceback, atexit, difflib, random, shutil, subprocess, threading, datetime as dt
 from collections import Counter
 import jdatetime
 import requests
@@ -1595,6 +1595,20 @@ def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=No
             except Exception as e:
                 cover_note = f"❌ ({type(e).__name__})"
 
+        subfile = SRT_FILES.pop(path, "")
+        if subfile:
+            stage = "subtitle"
+            S.set(n, "بارگذاری زیرنویس", 0.9)
+            try:
+                set_subtitle(page, subfile)
+                if n == 1:
+                    notify_photo(page.screenshot(), f"{tag}بررسی زیرنویس")
+            except Exception as e:
+                send_srt(subfile, f"{tag}⚠️ زیرنویس توی فرم آپلود نشد ({type(e).__name__})؛ از صفحه‌ی ویرایش ویدیو دستی بذارش.")
+            finally:
+                if os.path.exists(subfile):
+                    os.remove(subfile)
+
         stage = "publish"
         S.set(n, "انتشار", 0.93)
         cancel = page.locator("button:has-text('انصراف')").first
@@ -1688,7 +1702,10 @@ def make_srt(items, duration=0):
         return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
     # \u200f: جهت راست‌به‌چپ، تا نقطه و علامت سر جاشون بمونن
-    return "".join(f"{n}\n{stamp(a)} --> {stamp(b)}\n\u200f{t}\n\n" for n, (a, b, t) in enumerate(rows, 1))
+    def wrap(t):
+        return "\n".join("\u200f" + x for x in textwrap.wrap(t, 40, break_long_words=False))
+
+    return "".join(f"{n}\n{stamp(a)} --> {stamp(b)}\n{wrap(t)}\n\n" for n, (a, b, t) in enumerate(rows, 1))
 
 
 def ensure_fa_font():
@@ -1980,8 +1997,8 @@ def translate_lines(audio, lines, on_batch=None, done=None):
 
 # صدای هر نوع گوینده؛ عدد = شماره‌ی نمونه‌ی /voice. گوینده‌ی دوم از همون نوع، صدای بعدی لیست رو می‌گیره
 # اولین انتخاب همیشه صدای خام (بدون فیلتر)؛ شماره‌ها: 20 امیر، 21 گایرو، 22 گنجی، 23 آوا
-VOICE_BY_TYPE = {"narrator": (20, 21), "man": (20, 21), "old": (22,), "woman": (23,), "girl": (23,),
-                 "boy": (21, 20), "big": (22, 20), "cartoon": (21, 20)}
+VOICE_BY_TYPE = {"narrator": (21, 20), "man": (21, 20), "old": (22,), "woman": (23,), "girl": (23,),
+                 "boy": (20, 21), "big": (22, 20), "cartoon": (21, 20)}
 
 
 VOICE_LOCK = {}  # گوینده -> شماره‌ی صدا؛ از اولین باری که دیده می‌شه تا آخر ویدیو عوض نمی‌شه
@@ -1993,7 +2010,7 @@ def assign_voices(lines, speakers):
     """هر گوینده صدای خودش رو داره؛ تا وقتی صدای استفاده‌نشده هست، دو نفر صدای یکسان نمی‌گیرن."""
     count = {}
     for x in lines:
-        count[x.get("speaker", "S1")] = count.get(x.get("speaker", "S1"), 0) + 1
+        count[x.get("speaker", "S1")] = count.get(x.get("speaker", "S1"), 0) + len(x.get("text") or "x")  # حجم متن
     for sp in sorted(count, key=lambda k: -count[k]):  # پرحرف‌ترها اول صدا برمی‌دارن
         if sp in VOICE_LOCK:
             continue
@@ -2451,6 +2468,32 @@ def overlay_only(path, tag=""):
         cleanup_overlay(base)
 
 
+SRT_FILES = {}  # مسیر ویدیو -> فایل زیرنویسی که باید همراهش آپلود بشه
+
+
+def set_subtitle(page, srt_path):
+    """فیلد «فایل زیرنویس» فرم آپلود آپارات."""
+    box = page.locator("xpath=(//*[contains(text(),'فایل زیرنویس')]/ancestor::*[.//button or .//input[@type='file']][1])[1]")
+    box.scroll_into_view_if_needed(timeout=10000)
+    field = box.locator("input[type=file]")
+    if field.count():
+        field.first.set_input_files(srt_path)
+    else:
+        with page.expect_file_chooser(timeout=15000) as fc:
+            box.locator("button").first.click()
+        fc.value.set_files(srt_path)
+    page.wait_for_timeout(4000)
+
+
+def send_srt(srt_path, caption):
+    try:
+        with open(srt_path, "rb") as fh:
+            requests.post(API + "/sendDocument", data={"chat_id": OWNER, "caption": caption},
+                          files={"document": ("subtitle.srt", fh, "application/x-subrip")}, timeout=60)
+    except Exception as e:
+        print("srt send failed", type(e).__name__)
+
+
 def add_subtitles(path, tag=""):
     """زیرنویس و/یا دوبله. خروجی: فایل تازه، یا خود path اگه حرفی نبود. خطا یعنی این ویدیو آپلود نشه."""
     if not (SUB_ON or DUB):
@@ -2459,8 +2502,6 @@ def add_subtitles(path, tag=""):
         raise RuntimeError("برای زیرنویس و دوبله کلید Gemini لازمه")
     if not ensure_ffmpeg():
         raise RuntimeError("ffmpeg نصب نشد")
-    if SUB_ON:
-        ensure_fa_font()
     base = os.path.splitext(os.path.basename(path))[0]
     audio, srt, out, dubwav = base + "_a.mp3", base + "_fa.srt", base + "_loc.mp4", None
     t_start, prefetch = time.time(), None
@@ -2537,6 +2578,8 @@ def add_subtitles(path, tag=""):
         if not items:
             notify(f"{tag}ℹ️ حرفی توی ویدیو پیدا نشد؛ بدون زیرنویس و دوبله.")
             return overlay_only(path, tag) if (WM_ON or PROMO_ON) else path
+        if DUB:  # انتخاب موقتِ موقع ترجمه کنار می‌ره؛ حالا که کل متن هست، شخصیت اصلی اول صدا برمی‌داره
+            VOICE_LOCK.clear()
         voices = assign_voices(items, speakers) if DUB else {}
         if DUB and TONE_ON:
             apply_tone(items)
@@ -2551,13 +2594,17 @@ def add_subtitles(path, tag=""):
                + (f"\n🗣 صداسازی روی سرور {int(LOCAL.secs)} ثانیه" if LOCAL.secs else "")
                + (f"\n⚠️ صدای محلی: {LOCAL.errors[0]} ({len(LOCAL.errors)} خطا، با edge خونده شد)" if LOCAL.errors else "")
                + (f"\n🌐 درخواست‌های ترجمه: {' | '.join(TR_LOG)}" if TR_LOG else ""))
-        graph, codec = "", []
-        if SUB_ON:
-            with open(srt, "w", encoding="utf-8") as fh:
+        graph, codec, subfile = "", [], ""
+        if SUB_ON:  # رندر نمی‌شه؛ فایل srt موقع آپلود به آپارات داده می‌شه
+            subfile = base + "_fa_up.srt"
+            with open(subfile, "w", encoding="utf-8") as fh:
                 fh.write(make_srt(items, duration))
-        if SUB_ON or WM_ON or PROMO_ON:
+            if not (DUB or WM_ON or PROMO_ON):
+                SRT_FILES[path] = subfile
+                return path
+        if WM_ON or PROMO_ON:
             ensure_fa_font()
-            graph, codec = render_args(path, base, duration, srt if SUB_ON else None)
+            graph, codec = render_args(path, base, duration)
         vmap = ["-map", "[vout]"] if graph else ["-map", "0:v:0"]
         cmd = [FF["ffmpeg"], "-y", "-loglevel", "error", "-i", path]
         if DUB:
@@ -2577,6 +2624,8 @@ def add_subtitles(path, tag=""):
         if r.returncode != 0:
             raise RuntimeError("ساخت ویدیوی نهایی با ffmpeg شکست خورد")
         notify(f"{tag}⏱ رندر {int(time.time() - t0)} ثانیه، کل آماده‌سازی {int(time.time() - t_start)} ثانیه")
+        if subfile:
+            SRT_FILES[out] = subfile
         return out
     finally:
         if prefetch:
