@@ -62,6 +62,7 @@ WM_ON = "wm" in _OPTS[1:] and (os.environ.get("CHANNEL") or "main").strip().lowe
 PROMO_ON = "promo" in _OPTS[1:]  # /promo on : پیام حمایت
 DUB = "multi" if "dub" in _OPTS[1:] else "one" if "dub1" in _OPTS[1:] else "fast" if "dubfast" in _OPTS[1:] else ""  # /dub on | /dub one
 ONVAN_PRO = _OPTS[0] == "1"  # /onvan pro on: پرامپت «عنوان پرو»
+HYBRID = _OPTS[0] == "3"  # /onvan mix: فرمول ترکیبی (داستان / عبارت سری جدید / دسته)
 ONVAN_MAX = _OPTS[0] == "2"  # /onvan max on: «پرو مکس»، عنوان و برچسب با فرمول ثابت
 DEVICE_RE = re.compile(os.environ.get("DEVICE_PATTERN") or "Linux")
 MIN_TAGS, MAX_TAGS = 3, 5
@@ -670,7 +671,8 @@ def image_parts(path):
     except Exception:
         return []
 
-TEXT_FALLBACK = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash")  # سهمیه‌ی هر مدل جداست
+TEXT_FALLBACK = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash")  # سهمیه‌ی هر مدل جداست
+AUDIO_MODELS = ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
 
 def gemini_post(model, body, timeout=90, waits=(5, 15, 30)):
@@ -978,10 +980,94 @@ def no_aparat(t):
     return re.sub(r"(?m)^[ \t\-،,/:;؛]+|[ \t\-،,/:;؛]+$", "", t).strip()
 
 
+# ---------------- فرمول ترکیبی: [جمله‌ی داستانی یکتا] / [عبارت سری جدید] / [دسته] ----------------
+def _h(phrase, third, *tags):
+    return {"phrase": phrase, "third": third, "tags": list(tags)}
+
+
+HYBRID_SERIES = {
+    "afmau_minecraft": _h("ماینکرفت آفمائو", "برنامه کودک", "آفمائو", "ماینکرفت آفمائو", "بازی ماینکرفت", "ماین کرافت", "آفمائو جدید"),
+    "build_battle": _h("چالش ماینکرفت", "گیم پلی", "چالش ماینکرفت", "بیلد بتل", "ماینکرفت آفمائو", "بازی ماینکرفت", "ماین کرافت"),
+    "sprunki_roblox": _h("اسپرانکی روبلاکس", "برنامه کودک", "اسپرانکی", "بازی روبلاکس", "اسپرانکی جدید", "روبلاکس", "sprunki"),
+    "afmau_roblox": _h("روبلاکس آفمائو", "برنامه کودک", "آفمائو", "بازی روبلاکس", "روبلاکس جدید", "آفمائو جدید", "roblox"),
+    "sprunki_animation": _h("انیمیشن اسپرانکی", "کارتون کودک", "اسپرانکی", "انیمیشن اسپرانکی", "کارتون اسپرانکی", "برنامه کودک", "sprunki"),
+    "jungle_animals": _h("کارتون حیوانات", "برنامه کودک", "کارتون حیوانات", "انیمیشن کودک", "کارتون جنگل", "برنامه کودک", "سرگرمی کودک"),
+    "dinosaur": _h("دایناسور", "انیمیشن کودک", "دایناسور", "جنگ دایناسورها", "گودزیلا", "انیمیشن دایناسور", "برنامه کودک"),
+    "minecraft_characters": _h("ماینکرفت", "برنامه کودک", "ماینکرفت", "بازی ماینکرفت", "ماین کرافت", "انیمیشن ماینکرفت", "برنامه کودک"),
+    "minecraft_general": _h("بازی ماینکرفت", "گیم پلی", "ماینکرفت", "بازی ماینکرفت", "ماین کرافت", "گیم پلی ماینکرفت", "minecraft"),
+    "spongebob": _h("کارتون باب اسفنجی", "برنامه کودک", "باب اسفنجی", "باباسفنجی", "کارتون باب اسفنجی", "برنامه کودک", "spongebob"),
+    "pinky": _h("کارتون پینکی", "برنامه کودک", "پینکی", "پینکی و آرین", "کارتون پینکی", "بازی پینکی", "pinky"),
+    "sonic": _h("کارتون سونیک", "انیمیشن کودک", "سونیک", "کارتون سونیک", "انیمیشن سونیک", "سونیک جدید", "sonic"),
+    "wenda": _h("بازی وندا", "گیم پلی", "وندا", "وندی", "بازی وندا", "وندا ترسناک", "wenda"),
+    "cars": _h("ماشین بازی", "برنامه کودک", "ماشین بازی", "کارتون ماشین", "برنامه کودک", "ماشین بازی جدید", "car cartoon"),
+    "roblox_general": _h("بازی روبلاکس", "گیم پلی", "روبلاکس", "بازی روبلاکس", "روبلاکس جدید", "گیم پلی روبلاکس", "roblox"),
+    "sprunki_general": _h("بازی اسپرانکی", "برنامه کودک", "اسپرانکی", "بازی اسپرانکی", "اسپرانکی جدید", "اسپرنکی", "sprunki"),
+}
+
+SYSTEM_HYBRID = """You give the parts of Persian Aparat metadata for a CHILDREN's channel. The title and tags are assembled by code.
+Return ONLY a JSON object: series, new_series, story, category, playlist.
+- series: the id from SERIES that fits this video (ids are descriptive; phrase shows the search phrase). afmau_* only if Aphmau (آفمائو) is really in it. If none fits, "".
+- new_series: only when series is "": the main search keyword of this video, 1-3 Persian words.
+- story: ONE unique Persian sentence about what happens in THIS video: character + event + colloquial past verb (like خداحافظی کرد، نجات پیدا کرد، اسباب کشی کردن). 4-8 words, at most 38 characters, correct spelling, no punctuation, never a generic phrase such as گیم پلی or ویدیو جدید. Build it from the original title in the caption, owner_note and image; never invent and never repeat a title in USED.
+- category: copied exactly from CATEGORIES. playlist: copied exactly from PLAYLISTS, or "".
+- Never use دوست دختر، دوست پسر، ازدواج، عروسی، کراش، عشق، عاشق. Never name real people."""
+
+
+def hybrid_fields(f, caption, cats, open_lists, cover_path, cover_caption):
+    out = dict(f)
+    out["playlist"] = ""
+    complete = f.get("title") and f.get("category") and len(f["tags"]) >= MAX_TAGS
+    if complete and not open_lists:
+        return out
+    if not GEMINI_KEY:
+        raise RuntimeError("برای فرمول ترکیبی GEMINI_API_KEY لازمه")
+    payload = {"caption": caption, "SERIES": {k: v["phrase"] for k, v in HYBRID_SERIES.items()},
+               "CATEGORIES": cats, "PLAYLISTS": list(open_lists), "USED": list(USED_TITLES)[-20:]}
+    if cover_caption:
+        payload["owner_note"] = cover_caption
+    wanted = parse_series(cover_caption, caption)
+    if wanted:
+        payload["series_name"] = wanted
+    ai = gemini(MODEL, SYSTEM_HYBRID, json.dumps(payload, ensure_ascii=False), image=cover_path)
+    spec = HYBRID_SERIES.get(str(ai.get("series") or ""))
+    if not spec:  # سری تازه
+        kw = plain(wanted or ai.get("new_series"), 3)
+        if not kw:
+            raise RuntimeError("سری تشخیص داده نشد؛ توی کپشن بنویس «سری: اسم»")
+        spec = _h(kw, "برنامه کودک", kw, f"کارتون {kw}", f"انیمیشن {kw}", f"{kw} کودکانه", f"{kw} جدید")
+    if not out.get("title"):
+        story = plain(ai.get("story"), 9)
+        if not story:
+            raise RuntimeError("جمینای جمله‌ی داستانی نداد؛ دوباره بفرست")
+        third = "آپارات" if random.random() < 0.25 else spec["third"]  # طبق فرمول، حدود یکی از چهار تا
+        words = story.split()
+        while True:
+            title = f"{' '.join(words)} / {spec['phrase']} جدید / {third}"
+            if len(title) <= 75 or len(words) <= 4:
+                break
+            words.pop()
+        out["title"] = fit_title(title)
+        USED_TITLES.add(out["title"])
+    else:
+        story = out["title"]
+    out["tags"] = list(dict.fromkeys(list(out["tags"]) + spec["tags"] + [f"{spec['phrase']} جدید", "سرگرمی کودک"]))[:MAX_TAGS]
+    if DESC_AI and not out.get("description"):
+        hashtags = " ".join("#" + t.replace(" ", "_") for t in out["tags"])
+        variants = "، ".join(out["tags"][:3])
+        out["description"] = (f"{story}\nویدیو جدید {spec['phrase']} برای کودکان و طرفداران {variants}\n"
+                              f"اگه دوست داشتید لایک کنید و برامون کامنت بذارید.\n{hashtags}")
+    out["category"] = closest(out.get("category") or str(ai.get("category") or ""), cats) or out.get("category", "")
+    pl = str(ai.get("playlist") or "") or f"{spec['phrase']} جدید"
+    out["playlist"] = closest(pl, list(open_lists)) if open_lists else ""
+    if not out["category"]:
+        raise RuntimeError("جمینای دسته رو انتخاب نکرد")
+    return out
+
+
 def build_fields(f, caption, cats, open_lists, cover_path=None, cover_caption=""):
     """سازنده‌ی حالت فعلی + فیلتر کلمه‌ها روی خروجی نهایی."""
     FILTERED["hit"] = False
-    make = formula_fields if ONVAN_MAX else base_fields
+    make = hybrid_fields if HYBRID else formula_fields if ONVAN_MAX else base_fields
     out = make(f, caption, cats, open_lists, cover_path, cover_caption)
     for k in ("title", "description"):
         if out.get(k):
@@ -1498,6 +1584,8 @@ def find_link(page):
 # ---------------- main flow ----------------
 def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=None):
     """یک ویدیو (یا یک بخش بریده‌شده) رو توی آپارات آپلود می‌کنه. f = فیلدهای پارس‌شده‌ی کپشن."""
+    if f.get("title"):
+        f = dict(f, title=localize_title(f["title"], path))
     SEQ["n"] += 1
     n = SEQ["n"]
     tag = f"[{n}/{S.total}] " + (f"بخش {part[0]} از {part[1]} " if part else "")
@@ -1683,6 +1771,27 @@ def to_seconds(v):
         return -1.0
 
 
+def add_promo_rows(rows, duration):
+    """پیام حمایت توی فاصله‌ی خالی بین جمله‌ها (۳۰ ثانیه و بعد هر ۳ دقیقه)؛ اگه جا نبود، زیر همون جمله."""
+    t, n, extra = min(30.0, duration / 2), 0, []
+    while t < duration - 3:
+        text = PROMO_TEXTS[n % len(PROMO_TEXTS)]
+        gap, prev = None, 0.0
+        for a, b, _ in rows + [[duration, duration, ""]]:
+            start = max(prev, t)
+            if a - start >= 3 and start - t <= 45:
+                gap = start
+                break
+            prev = max(prev, b)
+        if gap is not None:
+            extra.append([gap, min(gap + 5, duration), text])
+        else:
+            near = min(rows, key=lambda r: abs(r[0] - t))
+            near[2] += " " + text
+        t, n = t + 180, n + 1
+    return sorted(rows + extra, key=lambda r: r[0])
+
+
 def make_srt(items, duration=0):
     """لیست جمینای رو به متن SRT تبدیل می‌کنه؛ مورد خراب یا بیرون از ویدیو حذف می‌شه."""
     rows = []
@@ -1694,6 +1803,8 @@ def make_srt(items, duration=0):
         if text and a >= 0 and b > a and (not duration or a < duration):
             rows.append([a, min(b, a + 8), text])
     rows.sort(key=lambda r: r[0])
+    if PROMO_ON and rows and duration:
+        rows = add_promo_rows(rows, duration)
     for i in range(len(rows) - 1):
         rows[i][1] = min(rows[i][1], rows[i + 1][0])
 
@@ -1739,7 +1850,7 @@ def sub_request(path, dead):
             "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "audio/mpeg", "data": data}}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
     for attempt in range(2):
-        for m in ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+        for m in AUDIO_MODELS:
             if m in dead:
                 continue
             r = gemini_post(m, body, timeout=300)
@@ -1756,7 +1867,7 @@ def sub_request(path, dead):
                 return as_object(parse_json_loose(t), "subs")["subs"]
             except Exception as e:
                 print("subtitle model failed", type(e).__name__)
-    if len(dead) == 3:
+    if len(dead) >= len(AUDIO_MODELS):
         raise QuotaError("سهمیه‌ی زیرنویس پر شده؛ حدود ۱۱:۳۰ صبح تهران دوباره بفرست")
     raise RuntimeError("جمینای زیرنویس یک تکه رو نساخت؛ دوباره بفرست")
 
@@ -1918,7 +2029,7 @@ def gemini_audio_json(system, audio, extra, dead):
     body = {"systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": extra}, {"inlineData": {"mimeType": "audio/mpeg", "data": data}}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}}
-    for m in ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+    for m in AUDIO_MODELS:
         if m in dead:
             continue
         name, t0 = m.replace("gemini-", ""), time.time()
@@ -1938,7 +2049,7 @@ def gemini_audio_json(system, audio, extra, dead):
         except Exception as e:
             why = "بی‌جواب" if r is None else f"HTTP {r.status_code}" if r.status_code != 200 else type(e).__name__
             TR_LOG.append(f"{name}: {why} بعد از {int(time.time() - t0)}ث")
-    if len(dead) == 3:
+    if len(dead) >= len(AUDIO_MODELS):
         raise QuotaError("سهمیه‌ی ترجمه پر شده؛ حدود ۱۱:۳۰ صبح تهران دوباره بفرست")
     raise RuntimeError("جمینای ترجمه رو نساخت؛ دوباره بفرست")
 
@@ -1997,7 +2108,7 @@ def translate_lines(audio, lines, on_batch=None, done=None):
 
 # صدای هر نوع گوینده؛ عدد = شماره‌ی نمونه‌ی /voice. گوینده‌ی دوم از همون نوع، صدای بعدی لیست رو می‌گیره
 # اولین انتخاب همیشه صدای خام (بدون فیلتر)؛ شماره‌ها: 20 امیر، 21 گایرو، 22 گنجی، 23 آوا
-VOICE_BY_TYPE = {"narrator": (21, 20), "man": (21, 20), "old": (22,), "woman": (23,), "girl": (23,),
+VOICE_BY_TYPE = {"narrator": (20, 21), "man": (20, 21), "old": (22,), "woman": (23,), "girl": (23,),
                  "boy": (20, 21), "big": (22, 20), "cartoon": (21, 20)}
 
 
@@ -2029,6 +2140,9 @@ def assign_voices(lines, speakers):
             want = {"girl": (4,), "boy": (5,), "cartoon": (18, 8), "big": (9,)}.get(t, ())
         order = [n for n in want if n in pool] + list(pool)
         used = list(VOICE_LOCK.values())
+        if not female and DUB != "fast" and 20 not in used:
+            VOICE_LOCK[sp] = 20  # مرد یا پسرِ اصلی (پرحرف‌ترین) همیشه امیر
+            continue
         VOICE_LOCK[sp] = min(order, key=used.count)  # کم‌استفاده‌ترین، به ترتیب مناسب بودن
     return {x.get("speaker", "S1"): VOICE_LOCK[x.get("speaker", "S1")] for x in lines}
 
@@ -2407,7 +2521,7 @@ def make_overlay_ass(duration, out_path, logo_px_ratio=0.13):
     rows = []
     if WM_ON:
         rows.append(f"Dialogue: 0,{t(0)},{t(duration)},Name,\u200f{BRAND or LOGO_NAME}")
-    if PROMO_ON:
+    if PROMO_ON and not SUB_ON:
         start, n = min(30.0, max(duration / 2 - 3, 0)), 0
         while start < duration - 2:
             rows.append(f"Dialogue: 1,{t(start)},{t(min(start + 6, duration))},Promo,\u200f{PROMO_TEXTS[n % len(PROMO_TEXTS)]}")
@@ -2422,7 +2536,7 @@ def render_args(path, base, duration, srt=None):
     chain = ["scale=-2:'min(720,ih)'"]
     if srt:
         chain.append(f"subtitles={srt}:force_style='Fontsize=18,Outline=2,MarginV=24'")
-    if WM_ON or PROMO_ON:
+    if WM_ON or (PROMO_ON and not SUB_ON):
         make_overlay_ass(duration, base + "_o.ass")
         chain.append(f"subtitles={base}_o.ass")
     graph = "[0:v]" + ",".join(chain) + "[v0]"
@@ -2469,6 +2583,30 @@ def overlay_only(path, tag=""):
 
 
 SRT_FILES = {}  # مسیر ویدیو -> فایل زیرنویسی که باید همراهش آپلود بشه
+
+
+LOCALIZED = {}  # مسیر ویدیو -> (زیرنویس دارد، دوبله دارد)
+
+
+def localize_title(title, path, n=100):
+    """«دوبله فارسی» / «زیرنویس فارسی» فقط وقتی واقعاً ساخته شده؛ در فرمول ترکیبی کنار بخش دوم."""
+    sub, dub = LOCALIZED.pop(path, (False, False))
+    extra = []
+    if HYBRID and not (sub or dub) and (probe_duration(path) or 0) >= 1200 and "طولانی" not in title:
+        extra.append("طولانی")
+    if sub or dub:
+        extra.append("دوبله و زیرنویس فارسی" if sub and dub else "دوبله فارسی" if dub else "زیرنویس فارسی")
+    if not title or not extra:
+        return title
+    clean = re.sub(r"\s*(دوبله و زیرنویس|دوبله|زیرنویس) فارسی", "", title).strip()
+    add = " ".join(extra)
+    parts = clean.split(" / ")
+    if len(parts) >= 3:
+        head, rest = parts[0].split(), " / ".join([parts[1] + " " + add] + parts[2:])
+        while len(head) > 2 and len(" ".join(head) + " / " + rest) > n:
+            head.pop()
+        return fit_title(" ".join(head) + " / " + rest, n)
+    return fit_title(clean, n - len(add) - 3) + " - " + add
 
 
 def set_subtitle(page, srt_path):
@@ -2599,10 +2737,11 @@ def add_subtitles(path, tag=""):
             subfile = base + "_fa_up.srt"
             with open(subfile, "w", encoding="utf-8") as fh:
                 fh.write(make_srt(items, duration))
-            if not (DUB or WM_ON or PROMO_ON):
+            if not (DUB or WM_ON):  # پیام حمایت داخل خود زیرنویسه
                 SRT_FILES[path] = subfile
+                LOCALIZED[path] = (True, False)
                 return path
-        if WM_ON or PROMO_ON:
+        if WM_ON or (PROMO_ON and not SUB_ON):
             ensure_fa_font()
             graph, codec = render_args(path, base, duration)
         vmap = ["-map", "[vout]"] if graph else ["-map", "0:v:0"]
@@ -2626,6 +2765,7 @@ def add_subtitles(path, tag=""):
         notify(f"{tag}⏱ رندر {int(time.time() - t0)} ثانیه، کل آماده‌سازی {int(time.time() - t_start)} ثانیه")
         if subfile:
             SRT_FILES[out] = subfile
+        LOCALIZED[out] = (bool(subfile), bool(DUB))
         return out
     finally:
         if prefetch:
