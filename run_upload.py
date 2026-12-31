@@ -3361,7 +3361,141 @@ def install_tinyasr():
             os.remove(tgz)
 
 
+# ---------------- تست Pocket TTS فارسی (کلون صدای خود مالک)؛ پوشه و venv جدا ----------------
+POCKET_PINS = ("onnxruntime==1.32.0", "numpy==2.6.0", "scipy==1.18.1", "sentencepiece==0.2.3",
+               "soundfile==0.14.0", "huggingface_hub==2.9.0", "typer==0.34.0")
+POCKET_TEXT = "سلام، من ائلیارم. این صدای کلون‌شدهٔ من است. اگر لحن و کیفیتش خوب باشد، برای کلیپ‌های مرد گچی از همین صدا استفاده می‌کنیم."
+
+POCKET_SCRIPT = r"""import json, os, sys, time
+from pathlib import Path
+import onnxruntime as ort
+_Session = ort.InferenceSession
+def _limited(path, sess_options=None, *a, **k):
+    o = sess_options or ort.SessionOptions()
+    o.intra_op_num_threads, o.inter_op_num_threads = 2, 1
+    return _Session(path, o, *a, **k)
+ort.InferenceSession = _limited
+os.environ["PARSIGO_EP"] = "cpu"
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "persian_tts" / "scripts"))
+from tts_onnx import OnnxTts
+import soundfile as sf
+TEXT = """ + '"""' + r"""__TEXT__""" + '"""' + r"""
+REF, OUT, SEED = ROOT / "elyar-ref-4s.wav", ROOT / "elyar-clone-pocket.wav", 42
+t0 = time.perf_counter()
+eng = OnnxTts(seed=SEED)
+t1 = time.perf_counter()
+audio = eng.synthesize_text(TEXT, str(REF), mode="split")
+t2 = time.perf_counter()
+sf.write(str(OUT), audio, eng.sample_rate, subtype="PCM_16")
+sec = len(audio) / eng.sample_rate
+print("@" + json.dumps({"seconds": sec, "rate": eng.sample_rate, "load": t1 - t0, "synth": t2 - t1,
+                        "rtf": (t2 - t1) / sec, "device": str(eng.device_label)}))
+"""
+
+
+def pick_reference(src, out):
+    """حداکثر ۵ ثانیه گفتار پیوسته. فایل ۲۰.۲ ثانیه‌ای اصلی مالک: همون بازه‌ی ۱۱.۶۲ تا ۱۵.۶۲ با ۱۲dB تقویت."""
+    dur = probe_duration(src)
+    if abs(dur - 20.2) < 0.4:
+        start, length, gain = 11.62, 4.0, "volume=12dB"
+    else:
+        r = subprocess.run([FF["ffmpeg"], "-hide_banner", "-i", src, "-af", "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=300)
+        a = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", r.stderr or "")]
+        b = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr or "")]
+        speech, cur = [], 0.0
+        for i, s0 in enumerate(a):
+            speech.append((cur, max(s0, 0.0)))
+            cur = b[i] if i < len(b) else dur
+        speech.append((cur, dur))
+        x, y = max(speech, key=lambda p: min(p[1] - p[0], 4.5))
+        start, length, gain = x, max(min(y - x, 4.5), min(dur - x, 2.0)), "loudnorm=I=-18:TP=-2"
+    af = f"{gain},afade=t=in:st=0:d=0.01,afade=t=out:st={length - 0.01:.2f}:d=0.01"
+    r = subprocess.run([FF["ffmpeg"], "-y", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", src, "-t", f"{length:.2f}",
+                        "-ac", "1", "-ar", "24000", "-af", af, "-c:a", "pcm_s16le", out], capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError("ساخت نمونه‌ی مرجع شکست خورد: " + (r.stderr or "")[-200:])
+    return start, length
+
+
+def machine_report():
+    mem = dict(re.findall(r"(\w+):\s+(\d+)", open("/proc/meminfo").read()))
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
+        cap = "بدون سقف" if quota == "max" else f"{int(quota) / int(period):.2f}"
+    except Exception:
+        cap = "؟"
+    free = shutil.disk_usage(os.path.expanduser("~")).free / 1e9
+    return (f"Python {sys.version.split()[0]} | هسته {os.cpu_count()} (سقف {cap}) | "
+            f"RAM {int(mem['MemTotal']) / 1e6:.1f}GB (آزاد {int(mem['MemAvailable']) / 1e6:.1f}) | دیسک آزاد {free:.1f}GB"), free
+
+
+def pocket_test():
+    root = os.path.expanduser("~/pocket-tts-farsi")
+    # کد بیرونی بررسی‌نشده اجرا می‌شه؛ توکن‌ها و رمزها به محیطش داده نمی‌شن
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LC_ALL") if k in os.environ}
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    def run(cmd, what, timeout=1800):
+        r = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise RuntimeError(f"{what}: {(r.stderr or r.stdout or '')[-350:]}")
+        return r.stdout
+
+    src = "pocket_src"
+    try:
+        report, free = machine_report()
+        notify("🖥 " + report)
+        if not (3, 11) <= sys.version_info[:2] <= (3, 14):
+            raise RuntimeError("Python باید 3.11 تا 3.14 باشه")
+        if free < 3:
+            raise RuntimeError("فضای دیسک کمتر از ۳ گیگه")
+        if not ensure_ffmpeg():
+            raise RuntimeError("ffmpeg نصب نشد")
+        os.makedirs(root, exist_ok=True)
+        fetch_owner_file(ITEMS[0][0], src)
+        start, length = pick_reference(src, os.path.join(root, "elyar-ref-4s.wav"))
+        t0 = time.time()
+        if not os.path.isdir(os.path.join(root, "persian_tts")):
+            run(["git", "clone", "--depth", "1", "https://github.com/nimaone/persian_tts"], "git clone")
+        py = os.path.join(root, ".venv", "bin", "python")
+        if not os.path.exists(os.path.join(root, ".venv", "ready")):
+            run([shutil.which("python3.12") or sys.executable, "-m", "venv", "--clear", ".venv"], "ساخت venv")
+            run([py, "-m", "pip", "install", "-q", "--upgrade", "pip"], "pip")
+            run([py, "-m", "pip", "install", "-q", *POCKET_PINS], "نصب کتابخونه‌ها")
+            open(os.path.join(root, ".venv", "ready"), "w").close()
+        if not os.path.exists(os.path.join(root, "persian_tts", "model", "onnx", ".done")):
+            run([os.path.join(root, ".venv", "bin", "hf"), "download", "Nimaone/pocket-tts-farsi-v2-onnx",
+                 "--local-dir", "persian_tts/model/onnx"], "دانلود مدل", 3600)
+            open(os.path.join(root, "persian_tts", "model", "onnx", ".done"), "w").close()
+        setup = time.time() - t0
+        with open(os.path.join(root, "run_clone_test.py"), "w", encoding="utf-8") as fh:
+            fh.write(POCKET_SCRIPT.replace("__TEXT__", POCKET_TEXT))
+        out_text = run([py, "run_clone_test.py"], "ساخت صدا")
+        j = json.loads(next(x for x in out_text.splitlines() if x.startswith("@"))[1:])
+        wav = os.path.join(root, "elyar-clone-pocket.wav")
+        probe = subprocess.run([FF["ffmpeg"], "-hide_banner", "-i", wav, "-af", "volumedetect", "-f", "null", "-"],
+                               capture_output=True, text=True, timeout=120).stderr
+        vol = ", ".join(re.findall(r"(?:mean|max)_volume: -?[\d.]+ dB", probe))
+        with open(wav, "rb") as fh:
+            requests.post(API + "/sendDocument", data={"chat_id": OWNER, "caption": "صدای کلون‌شده (Pocket)"},
+                          files={"document": ("elyar-clone-pocket.wav", fh, "audio/wav")}, timeout=120)
+        send_sample(os.path.join(root, "elyar-ref-4s.wav"), "نمونه‌ی مرجع")
+        notify(f"✅ مدت {j['seconds']:.2f}ث | حجم {os.path.getsize(wav)} بایت | {j['rate']}Hz mono PCM16\n"
+               f"⏱ بارگذاری {j['load']:.1f}ث | سنتز {j['synth']:.1f}ث | RTF {j['rtf']:.2f}\n"
+               f"🔊 {vol}\nمرجع: از {start:.2f}ث به مدت {length:.1f}ث | نصب و دانلود {int(setup)}ث\n"
+               "⚖️ مجوز مدل: CC-BY-NC-4.0 (فقط غیرتجاری)")
+    except Exception as e:
+        notify(f"❌ تست Pocket: {type(e).__name__}: {str(e)[:500]}")
+    finally:
+        if os.path.exists(src):
+            os.remove(src)
+
+
 def main():
+    if "pocket" in _OPTS[1:]:
+        return pocket_test()
     if "asr" in _OPTS[1:]:
         return install_tinyasr()
     if "voice" in _OPTS[1:]:
