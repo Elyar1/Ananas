@@ -621,6 +621,8 @@ def probe_duration(path):
     if FF.get("ffprobe"):
         r = subprocess.run([FF["ffprobe"], "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
                            capture_output=True, text=True, timeout=60)
+        if not r.stdout.strip():
+            raise RuntimeError("مدت فایل خونده نشد: " + (r.stderr or "")[-200:])
         return float(r.stdout.strip())
     r = subprocess.run([FF["ffmpeg"], "-hide_banner", "-i", path], capture_output=True, text=True, timeout=60)  # بدون ffprobe: مدت از خروجی ffmpeg
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
@@ -3443,7 +3445,7 @@ def pocket_test():
             raise RuntimeError(f"{what}: {(r.stderr or r.stdout or '')[-350:]}")
         return r.stdout
 
-    src = "pocket_src"
+    src = "pocket_src.media"  # پسوند لازمه، وگرنه Telethon خودش پسوند اضافه می‌کنه و اسم عوض می‌شه
     try:
         report, free = machine_report()
         notify("🖥 " + report)
@@ -3455,6 +3457,8 @@ def pocket_test():
             raise RuntimeError("ffmpeg نصب نشد")
         os.makedirs(root, exist_ok=True)
         fetch_owner_file(ITEMS[0][0], src)
+        if not os.path.exists(src) or os.path.getsize(src) < 1000:
+            raise RuntimeError("فایل صدا دانلود نشد")
         start, length = pick_reference(src, os.path.join(root, "elyar-ref-4s.wav"))
         t0 = time.time()
         if not os.path.isdir(os.path.join(root, "persian_tts")):
