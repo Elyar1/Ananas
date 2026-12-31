@@ -1584,8 +1584,6 @@ def find_link(page):
 # ---------------- main flow ----------------
 def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=None):
     """یک ویدیو (یا یک بخش بریده‌شده) رو توی آپارات آپلود می‌کنه. f = فیلدهای پارس‌شده‌ی کپشن."""
-    if f.get("title"):
-        f = dict(f, title=localize_title(f["title"], path))
     SEQ["n"] += 1
     n = SEQ["n"]
     tag = f"[{n}/{S.total}] " + (f"بخش {part[0]} از {part[1]} " if part else "")
@@ -1621,6 +1619,7 @@ def upload_video(ctx, path, f, ai_caption, cover_path, owner_note, size, part=No
         stage = "metadata"
         S.set(n, "ساخت عنوان و توضیحات" if DESC_AI else "ساخت عنوان و برچسب", 0.2)
         fin = build_fields(f, ai_caption, cats, open_lists, cover_path, owner_note)
+        fin["title"] = localize_title(fin["title"], path)  # بعد از ساخته شدن عنوان
 
         stage = "fill form"
         S.set(n, "پر کردن فرم", 0.25)
